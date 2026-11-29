@@ -6,12 +6,32 @@ import { toast } from '@/components/ui/Toast';
 
 export default function ClientCheckout({ opportunity: opp, walletBalance, user, quantity: initialQuantity = 1, settings, selectedPlan }: { opportunity: any, walletBalance: number, user?: any, quantity?: number, settings?: any, selectedPlan?: any }) {
   const [step, setStep] = useState<1 | 2>(1);
-  const [paymentMethod, setPaymentMethod] = useState<'transfer' | 'wallet'>('transfer');
+  const [qty, setQty] = useState(initialQuantity);
+
+  const getPrice = () => {
+    if (opp?.category === 'land') return opp.price || 0;
+    if (opp?.category === 'farm') return opp.slotPrice || 0;
+    if (opp?.category === 'land_banking') return opp.acquisitionPrice || 0;
+    return 0;
+  };
+
+  const unitPrice = getPrice();
+  const total = unitPrice * qty;
+
+  const [paymentMethod, setPaymentMethod] = useState<'transfer' | 'wallet'>(() => {
+    return (walletBalance && walletBalance >= (getPrice() * initialQuantity)) ? 'wallet' : 'transfer';
+  });
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isSubmittingRef = useRef(false);
-  const [qty, setQty] = useState(initialQuantity);
+
+  useEffect(() => {
+    if (paymentMethod === 'wallet' && walletBalance < total) {
+      setPaymentMethod('transfer');
+      toast('Order total exceeds wallet balance. Switched to Bank Transfer.', 'info');
+    }
+  }, [total, walletBalance, paymentMethod]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selected = e.target.files?.[0] || null;
@@ -45,16 +65,6 @@ export default function ClientCheckout({ opportunity: opp, walletBalance, user, 
     const s = seconds % 60;
     return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
-
-  const getPrice = () => {
-    if (opp.category === 'land') return opp.price;
-    if (opp.category === 'farm') return opp.slotPrice;
-    if (opp.category === 'land_banking') return opp.acquisitionPrice;
-    return 0;
-  };
-
-  const unitPrice = getPrice();
-  const total = unitPrice * qty;
 
   const handleCopy = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -124,6 +134,32 @@ export default function ClientCheckout({ opportunity: opp, walletBalance, user, 
             {/* Payment Method */}
             <div className="bg-white border border-gray-200 rounded-[20px] p-6 shadow-sm">
               <h3 className="font-manrope text-[18px] font-bold mb-4 text-[#1a1a1a]">Payment Method</h3>
+
+              {walletBalance >= total && (
+                <div className="mb-5 p-4 bg-[#f0fdf4] border border-[#bbf7d0] rounded-[16px] flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-full bg-[#008b45]/15 flex items-center justify-center text-[#008b45] font-bold shrink-0">
+                      ✓
+                    </div>
+                    <div>
+                      <p className="text-[14px] font-bold text-[#166534]">Wallet Balance Available ({formatCurrency(walletBalance)})</p>
+                      <p className="text-[12px] text-[#166534]/80">
+                        You have sufficient wallet funds to complete this order instantly without manual bank verification.
+                      </p>
+                    </div>
+                  </div>
+                  {paymentMethod !== 'wallet' && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('wallet')}
+                      className="px-3.5 py-1.5 bg-[#008b45] text-white text-[12px] font-bold rounded-full hover:bg-[#007339] shrink-0"
+                    >
+                      Use Wallet
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="space-y-4">
                 <label className={`flex items-start gap-4 p-5 border-2 rounded-[16px] cursor-pointer transition-all ${paymentMethod === 'transfer' ? 'border-[#008b45] bg-[#008b45]/5' : 'border-gray-100 hover:border-gray-200 bg-white'}`}>
                   <input type="radio" name="payment" value="transfer" checked={paymentMethod === 'transfer'} onChange={() => setPaymentMethod('transfer')} className="w-5 h-5 mt-0.5 accent-[#008b45]" />

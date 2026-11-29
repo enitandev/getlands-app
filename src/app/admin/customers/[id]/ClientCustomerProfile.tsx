@@ -1552,6 +1552,20 @@ export default function ClientCustomerProfile({
                 />
               </div>
 
+              {user.walletBalance > 0 && (
+                <label className="flex items-start gap-[10px] p-[12px] bg-[#f0fdf4] border border-[#bbf7d0] rounded-[12px] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    name="deductFromWallet"
+                    className="mt-[3px] accent-[#008b45]"
+                  />
+                  <span className="text-[12px] text-[#166534]">
+                    <strong>Deduct from Customer Wallet Balance</strong> (Available: {formatCurrency(user.walletBalance)}).
+                    Check this if the customer deposited funds into their wallet to pay for this asset.
+                  </span>
+                </label>
+              )}
+
               <div className="pt-[8px] flex gap-[10px]">
                 <button
                   type="button"

@@ -62,6 +62,7 @@ export async function assignOpportunityAction(formData: FormData) {
   const paymentStatus = (formData.get('paymentStatus') as string) || 'paid_in_full';
   const totalContractPriceRaw = parseFloat(formData.get('totalContractPrice') as string);
   const totalContractPrice = !isNaN(totalContractPriceRaw) && totalContractPriceRaw > 0 ? totalContractPriceRaw : amountPaid;
+  const deductFromWallet = formData.get('deductFromWallet') === 'on' || formData.get('deductFromWallet') === 'true';
   
   if (!userId || !opportunityId || isNaN(amountPaid) || isNaN(units)) {
     return { error: 'Invalid input data' };
@@ -76,6 +77,12 @@ export async function assignOpportunityAction(formData: FormData) {
   });
 
   if (!user || !opportunity) return { error: 'User or Opportunity not found' };
+
+  if (deductFromWallet && user.walletBalance < amountPaid) {
+    return {
+      error: `Cannot deduct from wallet: customer wallet balance (₦${user.walletBalance.toLocaleString()}) is less than amount paid (₦${amountPaid.toLocaleString()}).`
+    };
+  }
 
   let planData = {};
   if (opportunity.category === 'farm' && planId) {
@@ -93,7 +100,17 @@ export async function assignOpportunityAction(formData: FormData) {
   const activeCohort = opportunity.cohorts.length > 0 ? opportunity.cohorts[0] : null;
 
   // Generate unique reference
-  const reference = `REF-${Date.now()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+  const reference = deductFromWallet
+    ? `INV-W-${Date.now()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`
+    : `REF-${Date.now()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+
+  // If deducting from wallet balance, decrement the user wallet
+  if (deductFromWallet) {
+    await prisma.user.update({
+      where: { id: userId },
+      data: { walletBalance: { decrement: amountPaid } }
+    });
+  }
 
   // 1. Create Transaction
   const transaction = await prisma.transaction.create({
