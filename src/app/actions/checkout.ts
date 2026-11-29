@@ -31,13 +31,15 @@ export async function fundWalletAction(formData: FormData) {
   });
 
   // Idempotency / Deduplication Guard:
+  // If an unverified pending deposit of the same amount exists within the last 24 hours,
+  // update its receipt rather than creating duplicate pending transactions.
   const existingPendingDeposit = await prisma.transaction.findFirst({
     where: {
       userId,
       type: 'deposit',
       status: 'pending',
       amount,
-      date: { gte: new Date(Date.now() - 60 * 1000) }
+      date: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) }
     },
     orderBy: { date: 'desc' }
   });

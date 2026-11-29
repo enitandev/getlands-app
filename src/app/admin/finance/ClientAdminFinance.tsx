@@ -591,6 +591,9 @@ export default function ClientAdminFinance({
               {pendingTxs.map(tx => {
                 const isSelected = selectedIds.includes(tx.id);
                 const isItemProcessing = isProcessing === tx.id;
+                const hasDuplicatePending = pendingTxs.some(
+                  other => other.id !== tx.id && other.userId === tx.userId && other.amount === tx.amount
+                );
                 return (
                   <div key={tx.id} className={`grid grid-cols-1 lg:grid-cols-[36px_1.4fr_1.6fr_1fr_125px_100px_165px] gap-[15px] p-[20px] lg:p-[20px_24px] items-start lg:items-center hover:bg-[#fcfdfc] transition-colors ${isSelected ? 'bg-[#008b45]/5' : ''}`}>
                     <div className="hidden lg:block">
@@ -616,6 +619,11 @@ export default function ClientAdminFinance({
                         {tx.holding?.opportunity?.title && (
                           <span className="text-[10px] font-bold text-[#008b45] bg-[#008b45]/10 px-2 py-0.5 rounded-full truncate max-w-[150px]">
                             {tx.holding.opportunity.title}
+                          </span>
+                        )}
+                        {hasDuplicatePending && (
+                          <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full" title="Customer has another pending transaction with the exact same amount. Please verify before approving.">
+                            Duplicate Amount Warning
                           </span>
                         )}
                       </div>
