@@ -45,7 +45,8 @@ export async function GET(req: Request) {
           email: user.email,
           slug,
           walletBalance: user.walletBalance,
-          holdingsCount: user.holdings.length
+          holdingsCount: user.holdings.length,
+          transactions: user.transactions
         });
       }
 
