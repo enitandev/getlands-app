@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { sendWalletCreditEmail } from '@/lib/email';
+import { resolveEffectiveRoiRate, STANDARD_RATE_EFFECTIVE_DATE } from '@/lib/payouts';
 
 export const dynamic = 'force-dynamic';
 
@@ -35,25 +36,48 @@ export async function GET(request: Request) {
 
     let processedCount = 0;
     let totalAmount = 0;
+    let guardedAdjustments = 0;
 
     for (const payout of duePayouts) {
       try {
+        // Runtime safety guard: for commodity ROI payouts due on or after Jan 1, 2027,
+        // cap at the canonical plan rate (5% Monthly, 12% Bi-Monthly, 20% Quarterly).
+        let finalAmount = payout.amount;
+        const isPost2027FarmRoi =
+          payout.holding.opportunity.category === 'farm' &&
+          (payout.type === 'ROI' || payout.type === 'DIVIDEND') &&
+          payout.dueDate >= STANDARD_RATE_EFFECTIVE_DATE;
+
+        if (isPost2027FarmRoi) {
+          const canonical = resolveEffectiveRoiRate(payout.holding, payout.dueDate);
+          const maxAllowedAmount =
+            Math.round(payout.holding.totalAmount * (canonical.ratePercent / 100) * 100) / 100;
+          if (finalAmount > maxAllowedAmount + 0.01) {
+            console.warn(
+              `[PayoutGuard] Adjusted payout ${payout.id} (holding ${payout.holdingId}) from ₦${finalAmount} to ₦${maxAllowedAmount} (${canonical.ratePercent}% ${canonical.planName})`
+            );
+            finalAmount = maxAllowedAmount;
+            guardedAdjustments++;
+          }
+        }
+
         await prisma.$transaction(async (tx) => {
           // 1. Create wallet credit transaction
           const txn = await tx.transaction.create({
             data: {
               userId: payout.userId,
               type: payout.type.toLowerCase(),
-              amount: payout.amount,
+              amount: finalAmount,
               status: 'success',
               reference: `PAYOUT-AUTO-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`
             }
           });
 
-          // 2. Mark payout schedule as PAID
+          // 2. Mark payout schedule as PAID (persisting any guarded adjustment)
           await tx.payoutSchedule.update({
             where: { id: payout.id },
             data: {
+              amount: finalAmount,
               status: 'PAID',
               paidAt: new Date(),
               transactionId: txn.id
@@ -63,7 +87,7 @@ export async function GET(request: Request) {
           // 3. Increment customer digital wallet balance
           await tx.user.update({
             where: { id: payout.userId },
-            data: { walletBalance: { increment: payout.amount } }
+            data: { walletBalance: { increment: finalAmount } }
           });
 
           // 4. In-app notification with re-investment option
@@ -72,7 +96,7 @@ export async function GET(request: Request) {
               userId: payout.userId,
               type: 'TRANSACTION',
               title: 'Payout Matured & Credited',
-              message: `Your ₦${payout.amount.toLocaleString()} return for ${payout.holding.opportunity.title} has matured. You can withdraw to your bank or roll it directly into our next commodity or Abeokuta land banking cycle.`,
+              message: `Your ₦${finalAmount.toLocaleString()} return for ${payout.holding.opportunity.title} has matured. You can withdraw to your bank or roll it directly into our next commodity or Abeokuta land banking cycle.`,
               linkUrl: '/dashboard/marketplace',
               actionText: 'View Options'
             }
@@ -83,12 +107,12 @@ export async function GET(request: Request) {
         await sendWalletCreditEmail(
           payout.user.email,
           payout.user.firstName,
-          payout.amount,
+          finalAmount,
           payout.holding.opportunity.title
         );
 
         processedCount++;
-        totalAmount += payout.amount;
+        totalAmount += finalAmount;
       } catch (itemErr) {
         console.error(`Failed to process payout ${payout.id}:`, itemErr);
       }
@@ -98,6 +122,7 @@ export async function GET(request: Request) {
       success: true,
       processedCount,
       totalAmount,
+      guardedAdjustments,
       timestamp: new Date().toISOString()
     });
   } catch (error: any) {

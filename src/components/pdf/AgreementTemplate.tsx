@@ -84,8 +84,8 @@ export const AgreementTemplate = ({ holding }: { holding: any }) => {
   
   const dateObj = new Date(holding.dateAcquired || holding.createdAt || Date.now());
   
-  let durationMonths = 0;
-  if (opportunity.duration) {
+  let durationMonths = holding.tenorMonths || 0;
+  if (!durationMonths && opportunity.duration) {
     const match = opportunity.duration.match(/(\d+)\s*(MONTH|YEAR)/i);
     if (match) {
       durationMonths = parseInt(match[1]);
@@ -93,8 +93,10 @@ export const AgreementTemplate = ({ holding }: { holding: any }) => {
     }
   }
   durationMonths = durationMonths || 6;
-  const maturityDate = new Date(dateObj);
-  maturityDate.setMonth(maturityDate.getMonth() + durationMonths);
+  const maturityDate = holding.maturityDate ? new Date(holding.maturityDate) : new Date(dateObj);
+  if (!holding.maturityDate) {
+    maturityDate.setMonth(maturityDate.getMonth() + durationMonths);
+  }
 
   const formattedDate = dateObj.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
   const formattedMaturity = maturityDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -140,9 +142,9 @@ export const AgreementTemplate = ({ holding }: { holding: any }) => {
           <Text style={{ marginBottom: 5 }}><Text style={styles.bold}>2.1 Subscription Units:</Text> The Subscriber has purchased {holding.units || 1} slot(s).</Text>
           <Text style={{ marginBottom: 5 }}><Text style={styles.bold}>2.2 Total Principal Amount:</Text> NGN {holding.totalAmount.toLocaleString()} (the "Principal").</Text>
           <Text style={{ marginBottom: 5 }}>
-            <Text style={styles.bold}>2.3 Return Plan:</Text> {holding.ratePercent ? `${holding.ratePercent}% (every ${holding.intervalMonths === 1 ? 'month' : holding.intervalMonths + ' months'})` : (opportunity.projectedReturn || 'As stipulated')}
+            <Text style={styles.bold}>2.3 Return Plan:</Text> {holding.ratePercent ? `${holding.ratePercent}% (every ${holding.intervalMonths === 1 ? 'month' : holding.intervalMonths + ' months'})` : '5% (every month)'}
           </Text>
-          <Text style={{ marginBottom: 5 }}><Text style={styles.bold}>2.4 Maturity Date:</Text> The investment lifecycle spans {opportunity.duration || 'the designated period'} and shall mature on or before <Text style={styles.bold}>{formattedMaturity}</Text>.</Text>
+          <Text style={{ marginBottom: 5 }}><Text style={styles.bold}>2.4 Maturity Date:</Text> The investment lifecycle spans {durationMonths} months and shall mature on or before <Text style={styles.bold}>{formattedMaturity}</Text>.</Text>
         </View>
 
         <Text style={styles.sectionTitle}>3. TERMS AND CONDITIONS</Text>

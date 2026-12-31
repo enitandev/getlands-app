@@ -1,6 +1,7 @@
 "use server";
 import { prisma } from '@/lib/prisma';
 import { getSession } from '@/lib/session';
+import { resolveFarmReturnPlan } from '@/lib/payouts';
 
 export async function draftPortfolioAction(formData: FormData) {
   const session = await getSession();
@@ -25,8 +26,15 @@ export async function draftPortfolioAction(formData: FormData) {
     throw new Error("Client does not belong to your network");
   }
 
+  const opp = await prisma.opportunity.findUnique({
+    where: { id: opportunityId },
+    select: { id: true, category: true, duration: true }
+  });
+
   let planData = {};
-  if (planId) {
+  if (opp?.category === 'farm') {
+    planData = await resolveFarmReturnPlan(planId, opp.duration);
+  } else if (planId) {
     const plan = await prisma.returnPlan.findUnique({ where: { id: planId } });
     if (plan) {
       planData = {

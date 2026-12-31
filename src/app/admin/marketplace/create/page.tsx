@@ -125,14 +125,16 @@ export default function CreateOpportunityPage() {
                 </div>
                 <div>
                   <label className="block text-[13px] font-bold text-ink mb-[8px]">Target Return (%) <span className="text-[#e53935]">*</span></label>
-                  <input type="text" name="projectedReturn" placeholder="e.g. 15%" className="w-full h-[50px] bg-[#f7f9f7] rounded-[12px] px-[15px] outline-none focus:border-[#008b45] border border-transparent transition-colors" required />
+                  <input type="text" name="projectedReturn" placeholder="e.g. 5% to 20%" className="w-full h-[50px] bg-[#f7f9f7] rounded-[12px] px-[15px] outline-none focus:border-[#008b45] border border-transparent transition-colors" required />
                 </div>
                 <div className="md:col-span-2">
                   <label className="block text-[13px] font-bold text-ink mb-[8px]">Returns Frequency <span className="text-[#e53935]">*</span></label>
                   <select name="returnsFrequency" defaultValue="" className="w-full h-[50px] bg-[#f7f9f7] rounded-[12px] px-[15px] outline-none focus:border-[#008b45] border border-transparent transition-colors" required>
                     <option value="" disabled>Select frequency</option>
+                    <option value="Monthly / Bi-Monthly / Quarterly">Monthly / Bi-Monthly / Quarterly</option>
                     <option value="every month">Every month</option>
                     <option value="every 2 months">Every 2 months</option>
+                    <option value="every 3 months">Every 3 months</option>
                     <option value="at maturity">At maturity (full term)</option>
                   </select>
                 </div>

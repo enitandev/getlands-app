@@ -15,7 +15,11 @@ export default async function ManageHoldingPage({ params }: { params: Promise<{ 
 
   const holding = await prisma.holding.findUnique({
     where: { id: resolvedParams.id },
-    include: { opportunity: true, cohort: true }
+    include: {
+      opportunity: true,
+      cohort: true,
+      payouts: { orderBy: { dueDate: 'asc' } }
+    }
   });
 
   if (!holding || holding.userId !== session.userId) redirect('/dashboard');
@@ -31,8 +35,8 @@ export default async function ManageHoldingPage({ params }: { params: Promise<{ 
   const balanceDue = Math.max(0, totalContract - holding.totalAmount);
 
   const dateAcquired = new Date(holding.dateAcquired);
-  let durationMonths = 0;
-  if (holding.opportunity.duration) {
+  let durationMonths = holding.tenorMonths || 0;
+  if (!durationMonths && holding.opportunity.duration) {
     const match = holding.opportunity.duration.match(/(\d+)\s*(MONTH|YEAR)/i);
     if (match) {
       durationMonths = parseInt(match[1]);
@@ -42,8 +46,20 @@ export default async function ManageHoldingPage({ params }: { params: Promise<{ 
   
   durationMonths = durationMonths || 6;
   
-  const maturityDate = new Date(dateAcquired);
-  maturityDate.setMonth(maturityDate.getMonth() + durationMonths);
+  const maturityDate = holding.maturityDate ? new Date(holding.maturityDate) : new Date(dateAcquired);
+  if (!holding.maturityDate) {
+    maturityDate.setMonth(maturityDate.getMonth() + durationMonths);
+  }
+
+  const returnPlanLabel = isCommodity
+    ? `${holding.ratePercent ?? 5}% / ${
+        holding.intervalMonths === 2
+          ? '2 Mos'
+          : holding.intervalMonths === 3
+            ? '3 Mos'
+            : 'Month'
+      }`
+    : holding.opportunity.projectedReturn || 'N/A';
   
   const now = new Date();
   let monthsPassed = (now.getFullYear() - dateAcquired.getFullYear()) * 12 + (now.getMonth() - dateAcquired.getMonth());
@@ -110,13 +126,18 @@ export default async function ManageHoldingPage({ params }: { params: Promise<{ 
               </div>
               <div className="col-span-2 md:col-span-1">
                 <div className="text-[11px] text-[#7a847f] font-bold uppercase tracking-[0.05em] mb-[4px]">
-                  {isLand ? (isPaidInFull ? 'Units / Acreage' : 'Balance Remaining') : 'Appreciation'}
+                  {isLand ? (isPaidInFull ? 'Units / Acreage' : 'Balance Remaining') : isCommodity ? 'Return Plan' : 'Appreciation'}
                 </div>
                 <strong className={`text-[20px] font-manrope ${!isPaidInFull && isLand ? 'text-[#dc2626]' : 'text-[#008b45]'}`}>
                   {isLand 
                     ? (!isPaidInFull ? formatCurrency(balanceDue) : `${holding.units} ${holding.units > 1 ? 'Plots' : 'Plot'}`) 
-                    : (holding.opportunity.projectedReturn || 'N/A')}
+                    : returnPlanLabel}
                 </strong>
+                {isCommodity && holding.planName && (
+                  <div className="text-[11px] text-[#68736d] font-medium mt-[2px]">
+                    {holding.planName} Plan
+                  </div>
+                )}
               </div>
             </div>
 
@@ -154,6 +175,54 @@ export default async function ManageHoldingPage({ params }: { params: Promise<{ 
               </div>
             )}
           </div>
+
+          {/* Scheduled Payouts Breakdown for Commodity Holdings */}
+          {isCommodity && holding.payouts && holding.payouts.length > 0 && (
+            <div className="bg-white rounded-[24px] border border-black/5 shadow-sm overflow-hidden">
+              <div className="p-[20px] border-b border-black/5 bg-[#fcfdfc] flex justify-between items-center">
+                <div>
+                  <h3 className="font-manrope text-[16px] font-bold text-ink">Payout Schedule</h3>
+                  <p className="text-[12px] text-[#68736d]">
+                    Completed and upcoming returns credited to your Getlands Wallet.
+                  </p>
+                </div>
+                <span className="px-[10px] py-[4px] bg-[#eef3ef] text-[#008b45] text-[11px] font-bold rounded-full">
+                  {holding.planName || 'Monthly'} ({holding.ratePercent ?? 5}%)
+                </span>
+              </div>
+              <div className="divide-y divide-black/5 px-[20px]">
+                {holding.payouts.map((p: any) => {
+                  const isPaid = p.status === 'PAID';
+                  const isPrincipal = p.type === 'PRINCIPAL_RETURN';
+                  return (
+                    <div key={p.id} className="py-[14px] flex items-center justify-between gap-[12px]">
+                      <div>
+                        <strong className="block text-[13px] text-ink">
+                          {isPrincipal ? 'Principal Return (Maturity)' : 'Cycle ROI Payout'}
+                        </strong>
+                        <span className="text-[11px] text-[#68736d]">
+                          Due {new Date(p.dueDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                          {isPaid && p.paidAt ? ` • Paid ${new Date(p.paidAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : ''}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-[10px]">
+                        <strong className="text-[14px] font-manrope text-ink">
+                          {formatCurrency(p.amount)}
+                        </strong>
+                        <span className={`px-[9px] py-[3px] rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                          isPaid
+                            ? 'bg-[#ecfdf5] text-[#065f46] border border-[#a7f3d0]'
+                            : 'bg-[#f4f7f5] text-[#4a554f] border border-black/5'
+                        }`}>
+                          {isPaid ? 'Paid' : 'Scheduled'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Legal Documents Section with Category-Specific Documents */}
           <div className="bg-white rounded-[24px] border border-black/5 shadow-sm overflow-hidden">

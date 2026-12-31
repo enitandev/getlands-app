@@ -4,7 +4,7 @@ import { getSession } from '@/lib/session';
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { triggerReferralBonus } from '@/lib/referral';
-import { generatePayoutSchedule } from '@/lib/payouts';
+import { generatePayoutSchedule, resolveFarmReturnPlan } from '@/lib/payouts';
 import { savePaymentReceipt } from '@/lib/receiptStorage';
 
 async function checkCustomer() {
@@ -121,12 +121,14 @@ export async function checkoutAction(formData: FormData) {
   
   const [user, opp] = await Promise.all([
     prisma.user.findUnique({ where: { id: userId } }),
-    prisma.opportunity.findUnique({ where: { id: opportunityId }, select: { id: true, title: true, category: true } })
+    prisma.opportunity.findUnique({ where: { id: opportunityId }, select: { id: true, title: true, category: true, duration: true } })
   ]);
   if (!user) throw new Error('User not found');
 
   let planData = {};
-  if (planId) {
+  if (opp?.category === 'farm') {
+    planData = await resolveFarmReturnPlan(planId, opp.duration);
+  } else if (planId) {
     const plan = await prisma.returnPlan.findUnique({ where: { id: planId } });
     if (plan) {
       planData = {

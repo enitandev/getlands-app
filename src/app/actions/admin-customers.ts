@@ -3,7 +3,7 @@ import { getSession, createSession } from "@/lib/session";
 import { prisma } from '@/lib/prisma';
 import { sendClaimAccountEmail, sendNewInvestmentEmail, sendDeedUnlockedEmail } from '@/lib/email';
 import { triggerReferralBonus } from '@/lib/referral';
-import { generatePayoutSchedule } from '@/lib/payouts';
+import { generatePayoutSchedule, resolveFarmReturnPlan } from '@/lib/payouts';
 import { revalidatePath } from 'next/cache';
 import crypto from 'crypto';
 
@@ -85,16 +85,8 @@ export async function assignOpportunityAction(formData: FormData) {
   }
 
   let planData = {};
-  if (opportunity.category === 'farm' && planId) {
-    const plan = await prisma.returnPlan.findUnique({ where: { id: planId } });
-    if (plan) {
-      planData = {
-        planId: plan.id,
-        ratePercent: plan.ratePercent,
-        intervalMonths: plan.intervalMonths,
-        tenorMonths: parseInt(opportunity.duration || '6', 10)
-      };
-    }
+  if (opportunity.category === 'farm') {
+    planData = await resolveFarmReturnPlan(planId, opportunity.duration);
   }
 
   const activeCohort = opportunity.cohorts.length > 0 ? opportunity.cohorts[0] : null;
@@ -430,16 +422,14 @@ export async function editCustomerHoldingAction(formData: FormData) {
 
     let planData: any = {};
     if (planId) {
-      const plan = await prisma.returnPlan.findUnique({ where: { id: planId } });
-      if (plan) {
-        planData = {
-          planId: plan.id,
-          planName: plan.name,
-          ratePercent: plan.ratePercent,
-          intervalMonths: plan.intervalMonths,
-          tenorMonths: parseInt(opportunity?.duration || '6', 10)
-        };
-      }
+      const resolved = await resolveFarmReturnPlan(planId, opportunity?.duration);
+      planData = {
+        planId: resolved.planId,
+        planName: resolved.planName,
+        ratePercent: resolved.ratePercent,
+        intervalMonths: resolved.intervalMonths,
+        tenorMonths: existingHolding.tenorMonths || resolved.tenorMonths
+      };
     }
 
     const dateAcquired = dateAcquiredStr ? new Date(dateAcquiredStr) : existingHolding.dateAcquired;
