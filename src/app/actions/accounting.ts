@@ -2,6 +2,132 @@
 import { prisma } from '@/lib/prisma';
 import { revalidatePath } from 'next/cache';
 import { getSession } from '@/lib/session';
+import { STANDARD_RATE_EFFECTIVE_DATE } from '@/lib/payouts';
+import { toCustomerSlug } from '@/lib/customerSlug';
+
+const LEGACY_2027_NOTICE_TITLE = '2027 Standardized Commodity Return Plans';
+
+async function getLegacy2027TransitionRecipients() {
+  const activeFarmHoldings = await prisma.holding.findMany({
+    where: {
+      status: 'active',
+      opportunity: { category: 'farm' }
+    },
+    include: {
+      user: {
+        select: { id: true, firstName: true, lastName: true, email: true }
+      },
+      opportunity: {
+        select: { title: true }
+      },
+      payouts: {
+        orderBy: { dueDate: 'asc' }
+      }
+    },
+    orderBy: { dateAcquired: 'asc' }
+  });
+
+  // Identify legacy holdings that received 2026 promotional ROI (>= 10%) and have 2027 pending ROI
+  const affectedHoldings = activeFarmHoldings.filter(h => {
+    const hadPromo2026PaidRoi = h.payouts.some(
+      p =>
+        p.status === 'PAID' &&
+        (p.type === 'ROI' || p.type === 'DIVIDEND') &&
+        new Date(p.dueDate) < STANDARD_RATE_EFFECTIVE_DATE &&
+        h.totalAmount > 0 &&
+        p.amount >= h.totalAmount * 0.1
+    );
+    const hasPending2027Roi = h.payouts.some(
+      p =>
+        p.status === 'PENDING' &&
+        (p.type === 'ROI' || p.type === 'DIVIDEND') &&
+        new Date(p.dueDate) >= STANDARD_RATE_EFFECTIVE_DATE
+    );
+    return hadPromo2026PaidRoi && hasPending2027Roi;
+  });
+
+  const userIds = Array.from(new Set(affectedHoldings.map(h => h.userId)));
+  const existingNotices = userIds.length > 0
+    ? await prisma.notification.findMany({
+        where: {
+          userId: { in: userIds },
+          title: LEGACY_2027_NOTICE_TITLE
+        },
+        select: { userId: true, createdAt: true }
+      })
+    : [];
+
+  const notifiedMap = new Map<string, Date>();
+  for (const n of existingNotices) {
+    if (n.userId) notifiedMap.set(n.userId, n.createdAt);
+  }
+
+  const byUser = new Map<
+    string,
+    {
+      userId: string;
+      firstName: string;
+      lastName: string;
+      name: string;
+      email: string;
+      slug: string;
+      notifiedAt: string | null;
+      hasThreeMonthsRemaining: boolean;
+      holdings: Array<{
+        title: string;
+        principal: number;
+        monthlyPayout: number;
+        remainingMonths: number;
+        maturityDate: string;
+      }>;
+    }
+  >();
+
+  for (const h of affectedHoldings) {
+    const pending2027Rois = h.payouts.filter(
+      p =>
+        p.status === 'PENDING' &&
+        (p.type === 'ROI' || p.type === 'DIVIDEND') &&
+        new Date(p.dueDate) >= STANDARD_RATE_EFFECTIVE_DATE
+    );
+    const remainingMonths = pending2027Rois.length;
+    const monthlyPayout = pending2027Rois[0]?.amount ?? Math.round(h.totalAmount * 0.05);
+    const principalPayout = h.payouts.find(p => p.type === 'PRINCIPAL_RETURN');
+    const maturityObj = h.maturityDate || principalPayout?.dueDate || pending2027Rois[pending2027Rois.length - 1]?.dueDate;
+    const maturityDate = maturityObj
+      ? new Date(maturityObj).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+      : 'Scheduled';
+
+    const existing = byUser.get(h.userId);
+    const holdingEntry = {
+      title: h.opportunity.title,
+      principal: h.totalAmount,
+      monthlyPayout,
+      remainingMonths,
+      maturityDate
+    };
+
+    if (existing) {
+      existing.holdings.push(holdingEntry);
+      if (remainingMonths >= 3) existing.hasThreeMonthsRemaining = true;
+    } else {
+      const sentDate = notifiedMap.get(h.userId);
+      byUser.set(h.userId, {
+        userId: h.userId,
+        firstName: h.user.firstName,
+        lastName: h.user.lastName,
+        name: `${h.user.firstName} ${h.user.lastName}`.trim(),
+        email: h.user.email,
+        slug: toCustomerSlug(h.user),
+        notifiedAt: sentDate ? sentDate.toISOString() : null,
+        hasThreeMonthsRemaining: remainingMonths >= 3,
+        holdings: [holdingEntry]
+      });
+    }
+  }
+
+  return Array.from(byUser.values());
+}
 
 export async function getMasterLedger() {
   const session = await getSession();
@@ -182,6 +308,7 @@ export async function getMasterLedger() {
     0
   );
   const paidWithdrawalsTotal = paidWithdrawals.reduce((sum, w) => sum + (w.amount || 0), 0);
+  const legacyRateNoticeRecipients = await getLegacy2027TransitionRecipients();
 
   return {
     aum: activeHoldings._sum.totalAmount || 0,
@@ -203,7 +330,8 @@ export async function getMasterLedger() {
     pendingWithdrawalsGross,
     pendingWithdrawalsNet,
     paidWithdrawalsTotal,
-    usersWithBalance
+    usersWithBalance,
+    legacyRateNoticeRecipients
   };
 }
 
@@ -851,5 +979,67 @@ export async function notifyAllUsersWithWalletBalanceAction() {
     return { success: true, count: sentCount };
   } catch (err: any) {
     return { error: err.message || 'Failed to broadcast wallet withdrawal reminders' };
+  }
+}
+
+export async function notifyLegacy2027ReturnStandardizationAction(forceResend = false) {
+  const session = await getSession();
+  if (session?.role !== 'admin') throw new Error("Unauthorized");
+
+  const recipients = await getLegacy2027TransitionRecipients();
+  if (recipients.length === 0) {
+    return { error: 'No eligible legacy commodity customers found for the 2027 rate notice.' };
+  }
+
+  const targets = forceResend
+    ? recipients
+    : recipients.filter(r => !r.notifiedAt);
+
+  if (targets.length === 0) {
+    return {
+      error: `All ${recipients.length} legacy customers have already been sent the 2027 rate update notice.`
+    };
+  }
+
+  try {
+    const { send2027ReturnStandardizationEmail } = await import('@/lib/email');
+    let sentCount = 0;
+
+    for (const r of targets) {
+      const switchNote = r.hasThreeMonthsRemaining
+        ? ' Because you have 3 months remaining, you may stay on 5% Monthly or message support before January 15 to switch to 20% Quarterly or 12% Bi-Monthly.'
+        : '';
+
+      await prisma.notification.create({
+        data: {
+          userId: r.userId,
+          type: 'UPDATE',
+          title: LEGACY_2027_NOTICE_TITLE,
+          message: `Effective January 1, 2027, active commodity cycles follow our standard Return Plans (5% Monthly, 12% Bi-Monthly, 20% Quarterly). Your remaining 2027 payouts are set to 5% Monthly with your original maturity date preserved.${switchNote}`,
+          linkUrl: '/dashboard/holdings',
+          actionText: 'View Schedule'
+        }
+      });
+
+      if (r.email && r.email.includes('@')) {
+        try {
+          await send2027ReturnStandardizationEmail(
+            r.email,
+            r.firstName,
+            r.holdings,
+            r.hasThreeMonthsRemaining
+          );
+          sentCount++;
+        } catch (emailErr) {
+          console.error(`Failed to send 2027 rate notice email to ${r.email}:`, emailErr);
+        }
+      }
+    }
+
+    revalidatePath('/admin/finance');
+    revalidatePath('/dashboard/notifications');
+    return { success: true, count: sentCount, totalTargets: targets.length };
+  } catch (err: any) {
+    return { error: err.message || 'Failed to send 2027 return plan update notices' };
   }
 }

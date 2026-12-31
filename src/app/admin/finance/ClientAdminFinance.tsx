@@ -4,7 +4,10 @@ import { useRouter } from 'next/navigation';
 import { approveTransaction, rejectTransaction, bulkApproveTransactions, bulkRejectTransactions } from '@/app/actions/admin';
 import { uploadTransactionReceiptAction } from '@/app/actions/checkout';
 import { releaseDueCommissionsAction } from '@/app/actions/admin-ops';
-import { notifyAllUsersWithWalletBalanceAction } from '@/app/actions/accounting';
+import {
+  notifyAllUsersWithWalletBalanceAction,
+  notifyLegacy2027ReturnStandardizationAction
+} from '@/app/actions/accounting';
 import { formatCurrency } from '@/lib/mockData';
 import { toast } from '@/components/ui/Toast';
 import ClientPayoutRow from './ClientPayoutRow';
@@ -40,6 +43,7 @@ export default function ClientAdminFinance({
   const [payoutFilter, setPayoutFilter] = useState<'MONTH' | 'ALL_PENDING' | 'PAID'>('ALL_PENDING');
   const [isReleasingComms, setIsReleasingComms] = useState(false);
   const [isNotifyingWalletUsers, setIsNotifyingWalletUsers] = useState(false);
+  const [isNotifyingLegacy2027, setIsNotifyingLegacy2027] = useState(false);
 
   // Verification & Receipt states
   const [verifiedAmountInput, setVerifiedAmountInput] = useState<string>('');
@@ -106,6 +110,51 @@ export default function ClientAdminFinance({
       toast(err.message || 'Failed to send wallet reminder emails', 'error');
     } finally {
       setIsNotifyingWalletUsers(false);
+    }
+  };
+
+  const handleNotifyLegacy2027Customers = async () => {
+    const recipients: any[] = ledger?.legacyRateNoticeRecipients || [];
+    const pendingRecipients = recipients.filter(r => !r.notifiedAt);
+    if (recipients.length === 0) {
+      toast('No legacy customers found for the 2027 rate update.', 'info');
+      return;
+    }
+    if (pendingRecipients.length === 0) {
+      toast(`All ${recipients.length} legacy customers have already been notified.`, 'info');
+      return;
+    }
+
+    const namesList = pendingRecipients
+      .map(
+        r =>
+          `• ${r.name} (${r.holdings.length} holding${r.holdings.length > 1 ? 's' : ''}${
+            r.hasThreeMonthsRemaining ? ', includes 12%/20% switch option' : ''
+          })`
+      )
+      .join('\n');
+
+    if (
+      !confirm(
+        `Send the personalized 2027 Standardized Return Plan email + in-app notification to ${pendingRecipients.length} legacy customer(s)?\n\n${namesList}\n\nEach email includes their exact updated 5% monthly payout schedule and preserved maturity date.`
+      )
+    ) {
+      return;
+    }
+
+    setIsNotifyingLegacy2027(true);
+    try {
+      const res = await notifyLegacy2027ReturnStandardizationAction(false);
+      if (res?.error) {
+        toast(res.error, 'error');
+      } else {
+        toast(`Sent 2027 return plan update notices to ${res.count} legacy customer(s)!`, 'success');
+        router.refresh();
+      }
+    } catch (err: any) {
+      toast(err.message || 'Failed to send 2027 return plan notices', 'error');
+    } finally {
+      setIsNotifyingLegacy2027(false);
     }
   };
 
@@ -1065,6 +1114,72 @@ export default function ClientAdminFinance({
               )}
             </div>
           </div>
+
+          {/* Targeted 1-Click 2027 Return Standardization Notice for Legacy Customers */}
+          {ledger?.legacyRateNoticeRecipients && ledger.legacyRateNoticeRecipients.length > 0 && (() => {
+            const recipients: any[] = ledger.legacyRateNoticeRecipients;
+            const pendingCount = recipients.filter(r => !r.notifiedAt).length;
+            const allSent = pendingCount === 0;
+            return (
+              <div className="bg-white rounded-[24px] border border-black/5 shadow-sm overflow-hidden">
+                <div className="p-[20px] border-b border-black/5 bg-[#fcfdfc] flex flex-col md:flex-row md:items-center justify-between gap-[14px]">
+                  <div>
+                    <div className="flex items-center gap-[8px] flex-wrap">
+                      <h3 className="font-manrope text-[16px] font-bold text-ink">
+                        2027 Rate Standardization Customer Notice
+                      </h3>
+                      <span className={`px-[10px] py-[3px] rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                        allSent
+                          ? 'bg-[#ecfdf5] text-[#065f46] border border-[#a7f3d0]'
+                          : 'bg-[#fffbeb] text-[#92400e] border border-[#fde68a]'
+                      }`}>
+                        {allSent ? `All ${recipients.length} Notified` : `${pendingCount} of ${recipients.length} Pending Notice`}
+                      </span>
+                    </div>
+                    <p className="text-[13px] text-[#68736d] mt-[3px]">
+                      Send a personalized email and dashboard notice to the {recipients.length} legacy 2026 commodity customers explaining the Jan 1, 2027 transition to 5% Monthly (plus the 12% Bi-Monthly / 20% Quarterly switch choice for the 3 customers with 3 months left).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleNotifyLegacy2027Customers}
+                    disabled={isNotifyingLegacy2027 || allSent}
+                    className="px-[18px] py-[10px] bg-[#182a20] hover:bg-[#008b45] text-white text-[12px] font-bold rounded-full transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 self-start md:self-center shadow-sm"
+                  >
+                    {isNotifyingLegacy2027
+                      ? 'Sending Notices...'
+                      : allSent
+                        ? 'All Legacy Customers Notified'
+                        : `Send 2027 Rate Notice (${pendingCount})`}
+                  </button>
+                </div>
+                <div className="p-[16px_20px] grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-[10px] bg-[#fafcfb]">
+                  {recipients.map((r: any) => (
+                    <a
+                      key={r.userId}
+                      href={`/admin/customers/${r.slug}`}
+                      className="flex items-center justify-between gap-[10px] p-[10px_14px] bg-white rounded-[12px] border border-black/5 hover:border-[#008b45]/40 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <strong className="block text-[13px] text-ink truncate">{r.name}</strong>
+                        <span className="text-[11px] text-[#68736d] block truncate">
+                          {r.holdings.length} holding{r.holdings.length > 1 ? 's' : ''}
+                          {r.hasThreeMonthsRemaining ? ' • Eligible for 12%/20% switch' : ' • Matures Jan 2027'}
+                        </span>
+                      </div>
+                      <span className={`px-[8px] py-[2px] rounded-full text-[10px] font-bold uppercase shrink-0 ${
+                        r.notifiedAt
+                          ? 'bg-[#ecfdf5] text-[#065f46]'
+                          : 'bg-[#f4f7f5] text-[#68736d]'
+                      }`}>
+                        {r.notifiedAt ? 'Sent' : 'Ready'}
+                      </span>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Due Payouts */}
           <div id="payouts-section" className="bg-white rounded-[24px] border border-black/5 shadow-sm overflow-hidden flex flex-col">

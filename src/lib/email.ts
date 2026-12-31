@@ -966,3 +966,116 @@ export async function sendAnnouncementEmailBatch({
 
   return { sent: totalSent, total: validRecipients.length };
 }
+
+export interface LegacyHoldingNoticeSummary {
+  title: string;
+  principal: number;
+  monthlyPayout: number;
+  remainingMonths: number;
+  maturityDate: string;
+}
+
+export async function send2027ReturnStandardizationEmail(
+  email: string,
+  firstName: string,
+  holdings: LegacyHoldingNoticeSummary[],
+  hasThreeMonthsRemaining: boolean
+) {
+  const holdingsRows = holdings
+    .map(
+      h => `
+      <tr>
+        <td style="padding: 10px 12px; border-bottom: 1px solid #eef3ef; font-size: 13px; color: #182a20; font-weight: 600;">${h.title}</td>
+        <td style="padding: 10px 12px; border-bottom: 1px solid #eef3ef; font-size: 13px; color: #4a554f;">₦${h.principal.toLocaleString()}</td>
+        <td style="padding: 10px 12px; border-bottom: 1px solid #eef3ef; font-size: 13px; color: #008b45; font-weight: 700;">₦${h.monthlyPayout.toLocaleString()} / mo</td>
+        <td style="padding: 10px 12px; border-bottom: 1px solid #eef3ef; font-size: 13px; color: #4a554f;">${h.maturityDate}</td>
+      </tr>`
+    )
+    .join('');
+
+  const switchOptionHtml = hasThreeMonthsRemaining
+    ? `
+      <div style="margin: 22px 0; padding: 16px 18px; background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 12px;">
+        <p style="margin: 0 0 8px 0; font-size: 14px; font-weight: 700; color: #166534;">
+          Optional Higher-Yield Plan Choice for Your Remaining 3 Months
+        </p>
+        <p style="margin: 0; font-size: 13px; line-height: 1.6; color: #166534;">
+          Because you have 3 months remaining on your commodity cycle(s), you may stay on the <strong>5% Monthly</strong> plan, or reply to this email (or message support) before <strong>January 15, 2027</strong> if you prefer us to switch your remaining cycle to <strong>20% Quarterly</strong> (paid at maturity) or <strong>12% Bi-Monthly</strong>.
+        </p>
+      </div>`
+    : '';
+
+  const html = `
+    <div style="background-color: #f4f7f5; padding: 32px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+      <div style="max-width: 600px; margin: 0 auto; background-color: #ffffff; border-radius: 20px; overflow: hidden; border: 1px solid #e5ebe7; box-shadow: 0 8px 30px rgba(0,0,0,0.04);">
+        <div style="background-color: #182a20; padding: 26px 32px; text-align: left;">
+          <div style="font-size: 20px; font-weight: 800; color: #ffffff; letter-spacing: -0.02em;">Getlands</div>
+          <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: #a9e7bd; margin-top: 4px;">
+            2027 Commodity Return Plan Update
+          </div>
+        </div>
+
+        <div style="padding: 30px 32px;">
+          <p style="margin: 0 0 14px 0; font-size: 15px; color: #182a20;">
+            Dear <strong>${firstName}</strong>,
+          </p>
+          <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.65; color: #4a554f;">
+            Thank you for being one of our valued early commodity trading partners in 2026 and enjoying our promotional launch return rate through December 2026.
+          </p>
+          <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.65; color: #4a554f;">
+            Effective <strong>January 1, 2027</strong>, all active commodity cycles on Getlands have been harmonized to our standard sustainable 2027 Return Plan structure:
+          </p>
+
+          <div style="margin: 18px 0; padding: 16px 18px; background-color: #fafcfb; border: 1px solid #e5ebe7; border-radius: 12px;">
+            <ul style="margin: 0; padding-left: 18px; font-size: 14px; line-height: 1.8; color: #182a20;">
+              <li><strong>Monthly Plan:</strong> 5% every month</li>
+              <li><strong>Bi-Monthly Plan:</strong> 12% every 2 months</li>
+              <li><strong>Quarterly Plan:</strong> 20% every 3 months</li>
+            </ul>
+          </div>
+
+          <p style="margin: 0 0 14px 0; font-size: 14px; line-height: 1.65; color: #4a554f;">
+            Your active commodity holding(s) have been placed on the <strong>Monthly Plan (5% per month)</strong> for remaining 2027 payouts, with your original maturity date and principal return fully preserved:
+          </p>
+
+          <table style="width: 100%; border-collapse: collapse; margin: 16px 0; border: 1px solid #eef3ef; border-radius: 10px; overflow: hidden;">
+            <thead>
+              <tr style="background-color: #f4f7f5; text-align: left;">
+                <th style="padding: 10px 12px; font-size: 11px; text-transform: uppercase; color: #68736d;">Commodity</th>
+                <th style="padding: 10px 12px; font-size: 11px; text-transform: uppercase; color: #68736d;">Principal</th>
+                <th style="padding: 10px 12px; font-size: 11px; text-transform: uppercase; color: #68736d;">2027 Monthly ROI</th>
+                <th style="padding: 10px 12px; font-size: 11px; text-transform: uppercase; color: #68736d;">Maturity</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${holdingsRows}
+            </tbody>
+          </table>
+
+          ${switchOptionHtml}
+
+          <div style="text-align: center; margin: 28px 0 8px 0;">
+            <a href="https://getlands.ng/dashboard/holdings" style="display: inline-block; background-color: #008b45; color: #ffffff; padding: 14px 28px; text-decoration: none; border-radius: 999px; font-weight: 700; font-size: 14px;">
+              View My Updated Payout Schedule
+            </a>
+          </div>
+        </div>
+
+        <div style="padding: 20px 32px; background-color: #fafcfb; border-top: 1px solid #eef3ef; font-size: 12px; line-height: 1.6; color: #7a847f;">
+          <p style="margin: 0 0 6px 0;">
+            Have questions or want to discuss rollover options? Simply reply to this email or message us inside your dashboard.
+          </p>
+          <p style="margin: 0;">
+            Warm regards, <strong>The Getlands Team</strong> &middot; <a href="https://getlands.ng" style="color: #008b45; text-decoration: none; font-weight: 600;">getlands.ng</a>
+          </p>
+        </div>
+      </div>
+    </div>
+  `;
+
+  await sendResendEmail(
+    email,
+    'Important Update: 2027 Standardized Commodity Return Plans on Getlands',
+    html
+  );
+}
