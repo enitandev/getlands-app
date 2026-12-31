@@ -175,9 +175,9 @@ export async function GET(req: Request) {
     const totalNewPendingRoi = payoutUpdates.reduce((sum, u) => sum + u.newAmount, 0);
 
     if (mode === 'execute') {
-      await prisma.$transaction(async (tx) => {
-        for (const hu of holdingUpdates) {
-          await tx.holding.update({
+      const ops = [
+        ...holdingUpdates.map(hu =>
+          prisma.holding.update({
             where: { id: hu.id },
             data: {
               planId: hu.after.planId,
@@ -187,26 +187,28 @@ export async function GET(req: Request) {
               tenorMonths: hu.after.tenorMonths,
               maturityDate: new Date(hu.after.maturityDate)
             }
-          });
-        }
-
-        for (const pu of payoutUpdates) {
-          await tx.payoutSchedule.update({
+          })
+        ),
+        ...payoutUpdates.map(pu =>
+          prisma.payoutSchedule.update({
             where: { id: pu.id },
             data: { amount: pu.newAmount }
-          });
-        }
-
-        for (const ou of opportunityUpdates) {
-          await tx.opportunity.update({
+          })
+        ),
+        ...opportunityUpdates.map(ou =>
+          prisma.opportunity.update({
             where: { id: ou.id },
             data: {
               projectedReturn: ou.after.projectedReturn,
               returnsFrequency: ou.after.returnsFrequency
             }
-          });
-        }
-      });
+          })
+        )
+      ];
+
+      if (ops.length > 0) {
+        await prisma.$transaction(ops);
+      }
     }
 
     return NextResponse.json({
