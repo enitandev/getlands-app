@@ -424,8 +424,9 @@ export async function getCustomerLedger(userId: string) {
     })
   ]);
 
-  const totalExpectedROI = payouts.filter(p => ['ROI', 'DIVIDEND'].includes(p.type)).reduce((sum, p) => sum + p.amount, 0);
-  const totalExpectedPrincipal = payouts.filter(p => ['PRINCIPAL_RETURN', 'MATURITY_PAYOUT'].includes(p.type)).reduce((sum, p) => sum + p.amount, 0);
+  const activePayouts = payouts.filter(p => p.status !== 'CANCELLED');
+  const totalExpectedROI = activePayouts.filter(p => ['ROI', 'DIVIDEND'].includes(p.type)).reduce((sum, p) => sum + p.amount, 0);
+  const totalExpectedPrincipal = activePayouts.filter(p => ['PRINCIPAL_RETURN', 'MATURITY_PAYOUT'].includes(p.type)).reduce((sum, p) => sum + p.amount, 0);
 
   return {
     walletBalance: user.walletBalance,

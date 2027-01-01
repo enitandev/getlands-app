@@ -107,7 +107,7 @@ export default function ClientPayoutRow({
           <div className="text-[#4a554f] font-medium">{payout.holding?.opportunity?.title || 'General Investment'}</div>
           <div className="text-[11px] text-[#68736d] font-mono">{payout.type}</div>
         </td>
-        <td className="p-[12px] font-bold text-[#008b45] text-[15px] font-manrope">
+        <td className={`p-[12px] font-bold text-[15px] font-manrope ${localStatus === 'CANCELLED' ? 'text-[#8ea096] line-through' : 'text-[#008b45]'}`}>
           {formatCurrency(payout.amount)}
         </td>
         <td className="p-[12px] text-right">
@@ -132,6 +132,10 @@ export default function ClientPayoutRow({
                 Credit to Wallet
               </button>
             </div>
+          ) : localStatus === 'CANCELLED' ? (
+            <span className="inline-flex px-[10px] py-[4px] rounded-full text-[10px] font-bold uppercase tracking-wider bg-gray-100 text-gray-500">
+              Cancelled (Rolled Over)
+            </span>
           ) : (
             <span className="inline-flex px-[10px] py-[4px] rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#eef3ef] text-[#008b45]">
               {localStatus}

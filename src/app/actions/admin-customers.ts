@@ -678,3 +678,308 @@ export async function impersonateUserAction(targetUserId: string) {
   await createSession(targetUser.id, targetUser.role, session.userId as string);
   return { success: true, targetRole: targetUser.role };
 }
+
+export async function rolloverAndTopUpAction(formData: FormData) {
+  const session = await getSession();
+  if (!session || session.role !== 'admin') return { error: 'Unauthorized' };
+
+  const userId = (formData.get('userId') as string) || '';
+  const opportunityId = (formData.get('opportunityId') as string) || '';
+  const planId = (formData.get('planId') as string) || null;
+  const dateAcquiredStr = (formData.get('dateAcquired') as string) || '';
+  const bankReferenceRaw = ((formData.get('bankReference') as string) || '').trim();
+  const sourceHoldingIdsRaw = (formData.get('sourceHoldingIds') as string) || '[]';
+  const walletAmountRaw = parseFloat((formData.get('walletAmount') as string) || '0');
+  const freshDepositRaw = parseFloat((formData.get('freshDepositAmount') as string) || '0');
+  const unitsRaw = parseFloat((formData.get('units') as string) || '0');
+  const triggerCommissionOnFresh =
+    formData.get('triggerCommissionOnFresh') === 'on' ||
+    formData.get('triggerCommissionOnFresh') === 'true';
+  const notifyCustomer =
+    formData.get('notifyCustomer') === 'on' ||
+    formData.get('notifyCustomer') === 'true';
+
+  if (!userId || !opportunityId) {
+    return { error: 'Customer and target opportunity are required.' };
+  }
+
+  let sourceHoldingIds: string[] = [];
+  try {
+    const parsed = JSON.parse(sourceHoldingIdsRaw);
+    if (Array.isArray(parsed)) {
+      sourceHoldingIds = parsed.filter((id): id is string => typeof id === 'string' && id.length > 0);
+    }
+  } catch {
+    return { error: 'Invalid source holdings selection.' };
+  }
+
+  const walletAmount = !isNaN(walletAmountRaw) && walletAmountRaw > 0 ? Math.round(walletAmountRaw * 100) / 100 : 0;
+  const freshDepositAmount = !isNaN(freshDepositRaw) && freshDepositRaw > 0 ? Math.round(freshDepositRaw * 100) / 100 : 0;
+
+  const [user, opportunity] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId } }),
+    prisma.opportunity.findUnique({
+      where: { id: opportunityId },
+      include: { cohorts: { where: { status: 'OPEN' }, take: 1 } }
+    })
+  ]);
+
+  if (!user || !opportunity) {
+    return { error: 'Customer or target opportunity not found.' };
+  }
+
+  if (walletAmount > user.walletBalance + 0.01) {
+    return {
+      error: `Wallet amount (₦${walletAmount.toLocaleString()}) exceeds customer's available wallet balance (₦${user.walletBalance.toLocaleString()}).`
+    };
+  }
+  const safeWalletAmount = Math.min(walletAmount, user.walletBalance);
+
+  const sourceHoldings = sourceHoldingIds.length > 0
+    ? await prisma.holding.findMany({
+        where: {
+          id: { in: sourceHoldingIds },
+          userId,
+          status: 'active'
+        },
+        include: { opportunity: { select: { title: true } } }
+      })
+    : [];
+
+  if (sourceHoldingIds.length > 0 && sourceHoldings.length !== sourceHoldingIds.length) {
+    return {
+      error: 'One or more selected source holdings are no longer active. Please refresh and try again.'
+    };
+  }
+
+  const rolledPrincipal = Math.round(
+    sourceHoldings.reduce((sum, h) => sum + (h.totalAmount || 0), 0) * 100
+  ) / 100;
+
+  const totalNewPrincipal = Math.round((rolledPrincipal + safeWalletAmount + freshDepositAmount) * 100) / 100;
+
+  if (totalNewPrincipal <= 0) {
+    return {
+      error: 'Total new capital must be greater than ₦0. Select at least one holding, wallet amount, or fresh deposit.'
+    };
+  }
+
+  const unitPrice = opportunity.slotPrice || opportunity.price || opportunity.acquisitionPrice || totalNewPrincipal;
+  const units =
+    !isNaN(unitsRaw) && unitsRaw > 0
+      ? Math.round(unitsRaw * 100) / 100
+      : Math.round((totalNewPrincipal / unitPrice) * 100) / 100;
+
+  const dateAcquired = dateAcquiredStr ? new Date(dateAcquiredStr) : new Date();
+  const activeCohort = opportunity.cohorts.length > 0 ? opportunity.cohorts[0] : null;
+
+  let planData: {
+    planId?: string | null;
+    planName?: string;
+    ratePercent?: number;
+    intervalMonths?: number;
+    tenorMonths?: number;
+  } = {};
+
+  if (opportunity.category === 'farm') {
+    planData = await resolveFarmReturnPlan(planId, opportunity.duration);
+  }
+
+  const ts = Date.now().toString();
+  const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
+  const holdingRefCode = `ROLL-${ts.slice(-6)}-${rand}`;
+  const cleanBankRef = bankReferenceRaw.replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase().slice(0, 18);
+
+  const rolloverRef = `INV-R-${ts.slice(-6)}-${rand}`;
+  const walletRef = `INV-W-${ts.slice(-6)}-${rand}`;
+  const freshRef = cleanBankRef
+    ? `INV-TOPUP-${cleanBankRef}-${rand}`
+    : `INV-TOPUP-${ts.slice(-6)}-${rand}`;
+
+  try {
+    const newHolding = await prisma.$transaction(
+      async (tx) => {
+        let primaryTxId: string | null = null;
+
+        // 1. Close rolled-over holdings and cancel their remaining pending payouts (preserves all PAID history)
+        if (sourceHoldings.length > 0) {
+          const idsToClose = sourceHoldings.map(h => h.id);
+          await tx.holding.updateMany({
+            where: { id: { in: idsToClose }, userId, status: 'active' },
+            data: { status: 'completed' }
+          });
+
+          await tx.payoutSchedule.updateMany({
+            where: { holdingId: { in: idsToClose }, status: 'PENDING' },
+            data: { status: 'CANCELLED' }
+          });
+
+          const rolloverTx = await tx.transaction.create({
+            data: {
+              userId,
+              type: 'rollover',
+              amount: rolledPrincipal,
+              status: 'success',
+              reference: rolloverRef,
+              date: dateAcquired
+            }
+          });
+          primaryTxId = rolloverTx.id;
+        }
+
+        // 2. Deduct wallet balance cleanly using INV-W- prefix (excluded from cash-in and not logged as withdrawal)
+        if (safeWalletAmount > 0) {
+          await tx.user.update({
+            where: { id: userId },
+            data: { walletBalance: { decrement: safeWalletAmount } }
+          });
+
+          const walletTx = await tx.transaction.create({
+            data: {
+              userId,
+              type: 'investment',
+              amount: safeWalletAmount,
+              status: 'success',
+              reference: walletRef,
+              date: dateAcquired
+            }
+          });
+          primaryTxId = walletTx.id;
+        }
+
+        // 3. Log fresh bank deposit top-up as genuine cash inflow
+        if (freshDepositAmount > 0) {
+          const freshTx = await tx.transaction.create({
+            data: {
+              userId,
+              type: 'investment',
+              amount: freshDepositAmount,
+              status: 'success',
+              reference: freshRef,
+              date: dateAcquired
+            }
+          });
+          primaryTxId = freshTx.id;
+        }
+
+        // 4. Create the consolidated new active holding
+        const createdHolding = await tx.holding.create({
+          data: {
+            userId,
+            opportunityId,
+            cohortId: activeCohort ? activeCohort.id : undefined,
+            totalAmount: totalNewPrincipal,
+            units,
+            dateAcquired,
+            status: 'active',
+            referenceCode: holdingRefCode,
+            transactionId: primaryTxId,
+            paymentStatus: 'paid_in_full',
+            totalContractPrice: totalNewPrincipal,
+            ...planData
+          }
+        });
+
+        // 5. Update cohort progress if an open cohort exists
+        if (activeCohort) {
+          await tx.cohort.update({
+            where: { id: activeCohort.id },
+            data: {
+              committedAmount: { increment: totalNewPrincipal },
+              fundedUnits: { increment: units },
+              availableAmount: { decrement: totalNewPrincipal },
+              availableUnits: { decrement: units }
+            }
+          });
+        }
+
+        // 6. Optional in-app notification for customer
+        if (notifyCustomer) {
+          const parts: string[] = [];
+          if (rolledPrincipal > 0) parts.push(`₦${rolledPrincipal.toLocaleString()} rolled capital`);
+          if (safeWalletAmount > 0) parts.push(`₦${safeWalletAmount.toLocaleString()} wallet returns`);
+          if (freshDepositAmount > 0) parts.push(`₦${freshDepositAmount.toLocaleString()} new deposit`);
+          const planSummary = planData.ratePercent
+            ? ` on the ${planData.planName || 'Standard'} (${planData.ratePercent}% every ${planData.intervalMonths === 1 ? 'month' : `${planData.intervalMonths} months`}) plan`
+            : '';
+
+          await tx.notification.create({
+            data: {
+              userId,
+              type: 'TRANSACTION',
+              title: `New Cycle Active: ${opportunity.title}`,
+              message: `Your consolidated investment of ₦${totalNewPrincipal.toLocaleString()} (${parts.join(' + ')}) is now active in ${opportunity.title}${planSummary}.`,
+              linkUrl: `/dashboard/holdings/${createdHolding.id}`,
+              actionText: 'View Schedule'
+            }
+          });
+        }
+
+        return createdHolding;
+      },
+      { maxWait: 10000, timeout: 20000 }
+    );
+
+    // 7. Generate standardized payout schedule for the new holding
+    await generatePayoutSchedule(newHolding.id);
+
+    // 8. Trigger sales agent / referral commission strictly on fresh cash inflow
+    if (triggerCommissionOnFresh && freshDepositAmount > 0) {
+      await triggerReferralBonus(userId, freshDepositAmount, newHolding.id);
+    }
+
+    // 9. Send branded rollover confirmation email
+    if (notifyCustomer && user.email) {
+      try {
+        const refreshed = await prisma.holding.findUnique({
+          where: { id: newHolding.id },
+          select: { maturityDate: true }
+        });
+        const planLabel = planData.ratePercent
+          ? `${planData.planName || 'Standard'} (${planData.ratePercent}% every ${planData.intervalMonths === 1 ? 'month' : `${planData.intervalMonths} months`})`
+          : 'Standard';
+        const { sendRolloverConfirmationEmail } = await import('@/lib/email');
+        await sendRolloverConfirmationEmail(user.email, user.firstName, {
+          opportunityTitle: opportunity.title,
+          planLabel,
+          rolledPrincipal,
+          rolledHoldingsCount: sourceHoldings.length,
+          walletAmount: safeWalletAmount,
+          freshDepositAmount,
+          totalNewPrincipal,
+          startDate: dateAcquired.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+          maturityDate: refreshed?.maturityDate
+            ? new Date(refreshed.maturityDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+            : 'Scheduled',
+          holdingId: newHolding.id
+        });
+      } catch (emailErr) {
+        console.error('Failed to send rollover confirmation email:', emailErr);
+      }
+    }
+
+    const { toCustomerSlug } = await import('@/lib/customerSlug');
+    const slug = toCustomerSlug(user);
+
+    revalidatePath('/admin');
+    revalidatePath('/admin/customers');
+    revalidatePath(`/admin/customers/${userId}`);
+    if (slug) revalidatePath(`/admin/customers/${slug}`);
+    revalidatePath('/admin/finance');
+    revalidatePath('/dashboard');
+    revalidatePath('/dashboard/holdings');
+    revalidatePath('/dashboard/wallet');
+
+    return {
+      success: true,
+      holdingId: newHolding.id,
+      totalNewPrincipal,
+      rolledPrincipal,
+      walletAmount: safeWalletAmount,
+      freshDepositAmount
+    };
+  } catch (err: any) {
+    console.error('Rollover & top-up failed:', err);
+    return { error: err.message || 'Failed to complete rollover and consolidation.' };
+  }
+}

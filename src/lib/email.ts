@@ -1079,3 +1079,101 @@ export async function send2027ReturnStandardizationEmail(
     html
   );
 }
+
+export async function sendRolloverConfirmationEmail(
+  email: string,
+  firstName: string,
+  details: {
+    opportunityTitle: string;
+    planLabel: string;
+    rolledPrincipal: number;
+    rolledHoldingsCount: number;
+    walletAmount: number;
+    freshDepositAmount: number;
+    totalNewPrincipal: number;
+    startDate: string;
+    maturityDate: string;
+    holdingId: string;
+  }
+) {
+  const breakdownRows = [
+    details.rolledPrincipal > 0
+      ? `<tr>
+          <td style="padding: 10px 12px; border-bottom: 1px solid #eef3ef; font-size: 13px; color: #4a554f;">Rolled Over Principal (${details.rolledHoldingsCount} holding${details.rolledHoldingsCount === 1 ? '' : 's'})</td>
+          <td style="padding: 10px 12px; border-bottom: 1px solid #eef3ef; font-size: 13px; color: #182a20; font-weight: 700; text-align: right;">₦${details.rolledPrincipal.toLocaleString()}</td>
+        </tr>`
+      : '',
+    details.walletAmount > 0
+      ? `<tr>
+          <td style="padding: 10px 12px; border-bottom: 1px solid #eef3ef; font-size: 13px; color: #4a554f;">Wallet Balance Compounded</td>
+          <td style="padding: 10px 12px; border-bottom: 1px solid #eef3ef; font-size: 13px; color: #182a20; font-weight: 700; text-align: right;">₦${details.walletAmount.toLocaleString()}</td>
+        </tr>`
+      : '',
+    details.freshDepositAmount > 0
+      ? `<tr>
+          <td style="padding: 10px 12px; border-bottom: 1px solid #eef3ef; font-size: 13px; color: #4a554f;">Fresh Bank Deposit Top-Up</td>
+          <td style="padding: 10px 12px; border-bottom: 1px solid #eef3ef; font-size: 13px; color: #182a20; font-weight: 700; text-align: right;">₦${details.freshDepositAmount.toLocaleString()}</td>
+        </tr>`
+      : ''
+  ].join('');
+
+  const html = `
+    <div style="background-color: #f4f7f5; padding: 32px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+      <div style="max-width: 600px; margin: 0 auto; background-color: #ffffff; border-radius: 20px; overflow: hidden; border: 1px solid #e5ebe7; box-shadow: 0 8px 30px rgba(0,0,0,0.04);">
+        <div style="background-color: #182a20; padding: 26px 32px;">
+          <div style="font-size: 20px; font-weight: 800; color: #ffffff;">Getlands</div>
+          <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: #a9e7bd; margin-top: 4px;">
+            New Cycle Activated: Rollover &amp; Consolidation
+          </div>
+        </div>
+
+        <div style="padding: 30px 32px;">
+          <p style="margin: 0 0 14px 0; font-size: 15px; color: #182a20;">
+            Hello <strong>${firstName}</strong>,
+          </p>
+          <p style="margin: 0 0 18px 0; font-size: 14px; line-height: 1.65; color: #4a554f;">
+            Your investment rollover and consolidation into <strong>${details.opportunityTitle}</strong> is now active on the <strong>${details.planLabel}</strong> plan.
+          </p>
+
+          <table style="width: 100%; border-collapse: collapse; margin: 16px 0; border: 1px solid #eef3ef; border-radius: 10px; overflow: hidden;">
+            <thead>
+              <tr style="background-color: #f4f7f5; text-align: left;">
+                <th style="padding: 10px 12px; font-size: 11px; text-transform: uppercase; color: #68736d;">Funding Source</th>
+                <th style="padding: 10px 12px; font-size: 11px; text-transform: uppercase; color: #68736d; text-align: right;">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${breakdownRows}
+              <tr style="background-color: #f0fdf4;">
+                <td style="padding: 12px; font-size: 14px; color: #166534; font-weight: 800;">Total New Cycle Capital</td>
+                <td style="padding: 12px; font-size: 15px; color: #008b45; font-weight: 800; text-align: right;">₦${details.totalNewPrincipal.toLocaleString()}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div style="margin: 18px 0; padding: 14px 16px; background-color: #fafcfb; border: 1px solid #e5ebe7; border-radius: 12px; font-size: 13px; color: #4a554f; line-height: 1.7;">
+            <div><strong>Return Plan:</strong> ${details.planLabel}</div>
+            <div><strong>Cycle Start Date:</strong> ${details.startDate}</div>
+            <div><strong>Maturity Date:</strong> ${details.maturityDate}</div>
+          </div>
+
+          <div style="text-align: center; margin: 26px 0 8px 0;">
+            <a href="https://getlands.ng/dashboard/holdings/${details.holdingId}" style="display: inline-block; background-color: #008b45; color: #ffffff; padding: 14px 28px; text-decoration: none; border-radius: 999px; font-weight: 700; font-size: 14px;">
+              View Payout Schedule &amp; Documents
+            </a>
+          </div>
+        </div>
+
+        <div style="padding: 20px 32px; background-color: #fafcfb; border-top: 1px solid #eef3ef; font-size: 12px; line-height: 1.6; color: #7a847f;">
+          Warm regards, <strong>The Getlands Team</strong> &middot; <a href="https://getlands.ng" style="color: #008b45; text-decoration: none; font-weight: 600;">getlands.ng</a>
+        </div>
+      </div>
+    </div>
+  `;
+
+  await sendResendEmail(
+    email,
+    `New Cycle Active: ${details.opportunityTitle} (₦${details.totalNewPrincipal.toLocaleString()})`,
+    html
+  );
+}

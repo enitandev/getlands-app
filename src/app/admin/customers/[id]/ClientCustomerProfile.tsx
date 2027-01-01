@@ -15,7 +15,8 @@ import {
   impersonateUserAction,
   deleteCustomerAction,
   createCustomPayoutAction,
-  deleteScheduledPayoutAction
+  deleteScheduledPayoutAction,
+  rolloverAndTopUpAction
 } from '@/app/actions/admin-customers';
 import { deleteHoldingAction, approveDraftHoldingAction } from '@/app/actions/admin-ops';
 import { approveTransaction, rejectTransaction } from '@/app/actions/admin';
@@ -54,10 +55,53 @@ export default function ClientCustomerProfile({
   const [editingHolding, setEditingHolding] = useState<any | null>(null);
   const [isWalletModalOpen, setIsWalletModalOpen] = useState(false);
   const [isAddPayoutOpen, setIsAddPayoutOpen] = useState(false);
+  const [isRolloverOpen, setIsRolloverOpen] = useState(false);
 
   // Assign holding form state
   const [selectedOppId, setSelectedOppId] = useState(opportunities[0]?.id || '');
   const [walletMode, setWalletMode] = useState<'credit' | 'deduct'>('credit');
+
+  // Rollover / Compound & Top-Up modal state
+  const farmOpps = opportunities.filter((o: any) => o.category === 'farm');
+  const defaultRolloverOpp = farmOpps[0]?.id || opportunities[0]?.id || '';
+  const defaultQuarterlyPlan =
+    returnPlans.find((p: any) => p.intervalMonths === 3)?.id || returnPlans[0]?.id || '';
+  const [rolloverHoldingIds, setRolloverHoldingIds] = useState<string[]>([]);
+  const [rolloverWalletAmount, setRolloverWalletAmount] = useState<string>('0');
+  const [rolloverFreshAmount, setRolloverFreshAmount] = useState<string>('0');
+  const [rolloverBankRef, setRolloverBankRef] = useState<string>('');
+  const [rolloverOppId, setRolloverOppId] = useState<string>(defaultRolloverOpp);
+  const [rolloverPlanId, setRolloverPlanId] = useState<string>(defaultQuarterlyPlan);
+  const [rolloverUnits, setRolloverUnits] = useState<string>('1');
+  const [rolloverUnitsTouched, setRolloverUnitsTouched] = useState<boolean>(false);
+  const [rolloverStartDate, setRolloverStartDate] = useState<string>(
+    new Date().toISOString().split('T')[0]
+  );
+  const [rolloverTriggerComm, setRolloverTriggerComm] = useState<boolean>(true);
+  const [rolloverNotify, setRolloverNotify] = useState<boolean>(true);
+
+  const activeHoldingsList = (user.holdings || []).filter((h: any) => h.status === 'active');
+  const rolloverRolledPrincipal = activeHoldingsList
+    .filter((h: any) => rolloverHoldingIds.includes(h.id))
+    .reduce((sum: number, h: any) => sum + (h.totalAmount || 0), 0);
+  const rolloverWalletNum = Math.max(0, parseFloat(rolloverWalletAmount || '0') || 0);
+  const rolloverFreshNum = Math.max(0, parseFloat(rolloverFreshAmount || '0') || 0);
+  const rolloverTotalCapital =
+    Math.round((rolloverRolledPrincipal + rolloverWalletNum + rolloverFreshNum) * 100) / 100;
+  const rolloverTargetOpp = opportunities.find((o: any) => o.id === rolloverOppId);
+  const rolloverTargetPlan = returnPlans.find((p: any) => p.id === rolloverPlanId);
+  const rolloverOppUnitPrice =
+    rolloverTargetOpp?.slotPrice ||
+    rolloverTargetOpp?.price ||
+    rolloverTargetOpp?.acquisitionPrice ||
+    0;
+
+  useEffect(() => {
+    if (!rolloverUnitsTouched && rolloverOppUnitPrice > 0 && rolloverTotalCapital > 0) {
+      const calc = Math.round((rolloverTotalCapital / rolloverOppUnitPrice) * 100) / 100;
+      setRolloverUnits(String(calc));
+    }
+  }, [rolloverTotalCapital, rolloverOppUnitPrice, rolloverUnitsTouched]);
 
   const cleanSlug = toCustomerSlug(user);
 
@@ -261,6 +305,90 @@ export default function ClientCustomerProfile({
       toast('Wallet balance updated!', 'success');
       setIsWalletModalOpen(false);
       router.refresh();
+    }
+  };
+
+  const openRolloverModal = () => {
+    setRolloverHoldingIds([]);
+    setRolloverWalletAmount(user.walletBalance > 0 ? String(user.walletBalance) : '0');
+    setRolloverFreshAmount('0');
+    setRolloverBankRef('');
+    setRolloverOppId(defaultRolloverOpp);
+    setRolloverPlanId(defaultQuarterlyPlan);
+    setRolloverUnitsTouched(false);
+    setRolloverStartDate(new Date().toISOString().split('T')[0]);
+    setRolloverTriggerComm(true);
+    setRolloverNotify(true);
+    setIsRolloverOpen(true);
+  };
+
+  const toggleRolloverHolding = (holdingId: string) => {
+    setRolloverUnitsTouched(false);
+    setRolloverHoldingIds(prev =>
+      prev.includes(holdingId) ? prev.filter(id => id !== holdingId) : [...prev, holdingId]
+    );
+  };
+
+  const handleRolloverSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (rolloverTotalCapital <= 0) {
+      toast('Select at least one holding, wallet amount, or fresh deposit.', 'error');
+      return;
+    }
+    if (rolloverWalletNum > (user.walletBalance || 0) + 0.01) {
+      toast('Wallet amount exceeds customer available wallet balance.', 'error');
+      return;
+    }
+
+    const breakdownParts: string[] = [];
+    if (rolloverRolledPrincipal > 0) {
+      breakdownParts.push(`Rolled Principal: ${formatCurrency(rolloverRolledPrincipal)} (${rolloverHoldingIds.length} holding${rolloverHoldingIds.length === 1 ? '' : 's'} will be marked Completed & pending payouts Cancelled)`);
+    }
+    if (rolloverWalletNum > 0) {
+      breakdownParts.push(`Wallet Compounded: ${formatCurrency(rolloverWalletNum)} (deducted cleanly from wallet)`);
+    }
+    if (rolloverFreshNum > 0) {
+      breakdownParts.push(`Fresh Bank Top-Up: ${formatCurrency(rolloverFreshNum)} (logged as fresh cash inflow)`);
+    }
+
+    if (
+      !confirm(
+        `Confirm Rollover & Consolidation for ${user.firstName} ${user.lastName}?\n\n${breakdownParts.join('\n')}\n\nNew Active Holding: ${formatCurrency(rolloverTotalCapital)} in ${rolloverTargetOpp?.title || 'Selected Asset'}${rolloverTargetPlan ? ` (${rolloverTargetPlan.name} ${rolloverTargetPlan.ratePercent}%)` : ''}`
+      )
+    ) {
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const fd = new FormData();
+      fd.set('userId', user.id);
+      fd.set('sourceHoldingIds', JSON.stringify(rolloverHoldingIds));
+      fd.set('walletAmount', String(rolloverWalletNum));
+      fd.set('freshDepositAmount', String(rolloverFreshNum));
+      fd.set('bankReference', rolloverBankRef);
+      fd.set('opportunityId', rolloverOppId);
+      if (rolloverPlanId) fd.set('planId', rolloverPlanId);
+      fd.set('units', rolloverUnits || '1');
+      fd.set('dateAcquired', rolloverStartDate);
+      if (rolloverTriggerComm) fd.set('triggerCommissionOnFresh', 'true');
+      if (rolloverNotify) fd.set('notifyCustomer', 'true');
+
+      const res = await rolloverAndTopUpAction(fd);
+      if (res?.error) {
+        toast(res.error, 'error');
+      } else {
+        toast(
+          `Rollover complete! New ${formatCurrency(rolloverTotalCapital)} cycle activated and payout schedule generated.`,
+          'success'
+        );
+        setIsRolloverOpen(false);
+        router.refresh();
+      }
+    } catch (err: any) {
+      toast(err.message || 'Failed to complete rollover', 'error');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -565,13 +693,22 @@ export default function ClientCustomerProfile({
                 View, edit, or assign holdings and download official receipts, agreements, and certificates.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setIsAssignHoldingOpen(true)}
-              className="px-[16px] py-[8px] bg-[#008b45] hover:bg-[#007339] text-white text-[12px] font-bold rounded-full transition-colors w-fit"
-            >
-              + Assign New Investment
-            </button>
+            <div className="flex items-center gap-[8px] flex-wrap">
+              <button
+                type="button"
+                onClick={openRolloverModal}
+                className="px-[16px] py-[8px] bg-[#182a20] hover:bg-[#008b45] text-white text-[12px] font-bold rounded-full transition-colors w-fit"
+              >
+                ↻ Rollover / Compound &amp; Top-Up
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsAssignHoldingOpen(true)}
+                className="px-[16px] py-[8px] bg-[#008b45] hover:bg-[#007339] text-white text-[12px] font-bold rounded-full transition-colors w-fit"
+              >
+                + Assign New Investment
+              </button>
+            </div>
           </div>
 
           <div className="divide-y divide-black/5">
@@ -1962,6 +2099,331 @@ export default function ClientCustomerProfile({
                   className="flex-1 py-[12px] bg-[#008b45] text-white font-bold rounded-full text-[13px] hover:bg-[#007339]"
                 >
                   {loading ? 'Saving...' : 'Schedule Payout'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 7: ROLLOVER, COMPOUND & TOP-UP */}
+      {isRolloverOpen && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-[16px] animate-fade-in">
+          <div className="bg-white rounded-[24px] w-full max-w-[600px] max-h-[90vh] shadow-2xl overflow-hidden flex flex-col">
+            <div className="p-[20px_25px] border-b border-black/5 flex justify-between items-center bg-[#fcfdfc] shrink-0">
+              <div>
+                <h2 className="font-manrope text-[18px] font-bold text-ink">
+                  Rollover, Compound &amp; Top-Up
+                </h2>
+                <p className="text-[12px] text-[#68736d]">
+                  Combine rolled holdings, wallet returns, and fresh bank deposits into one clean cycle for {user.firstName}.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsRolloverOpen(false)}
+                className="w-[32px] h-[32px] bg-[#f7f9f7] rounded-full flex items-center justify-center shrink-0"
+              >
+                &times;
+              </button>
+            </div>
+
+            <form onSubmit={handleRolloverSubmit} className="p-[22px_25px] space-y-[18px] overflow-y-auto">
+              {/* Source 1: Existing Holdings to Roll Over */}
+              <div>
+                <div className="flex items-center justify-between mb-[8px]">
+                  <label className="text-[12px] font-bold text-ink uppercase tracking-wider">
+                    1. Existing Active Holdings to Roll Over
+                  </label>
+                  {activeHoldingsList.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRolloverUnitsTouched(false);
+                        setRolloverHoldingIds(
+                          rolloverHoldingIds.length === activeHoldingsList.length
+                            ? []
+                            : activeHoldingsList.map((h: any) => h.id)
+                        );
+                      }}
+                      className="text-[11px] font-bold text-[#008b45] hover:underline"
+                    >
+                      {rolloverHoldingIds.length === activeHoldingsList.length
+                        ? 'Clear All'
+                        : `Select All (${activeHoldingsList.length})`}
+                    </button>
+                  )}
+                </div>
+
+                {activeHoldingsList.length === 0 ? (
+                  <div className="p-[12px] bg-[#f7f9f7] rounded-[12px] text-[12px] text-[#68736d]">
+                    No active holdings to roll over. You can still combine wallet returns and/or a fresh deposit below.
+                  </div>
+                ) : (
+                  <div className="space-y-[8px] max-h-[180px] overflow-y-auto pr-[2px]">
+                    {activeHoldingsList.map((h: any) => {
+                      const checked = rolloverHoldingIds.includes(h.id);
+                      return (
+                        <label
+                          key={h.id}
+                          className={`flex items-center justify-between gap-[10px] p-[10px_14px] rounded-[12px] border cursor-pointer transition-colors ${
+                            checked
+                              ? 'bg-[#f0fdf4] border-[#008b45]'
+                              : 'bg-[#f7f9f7] border-black/5 hover:border-black/15'
+                          }`}
+                        >
+                          <div className="flex items-center gap-[10px] min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleRolloverHolding(h.id)}
+                              className="w-4 h-4 accent-[#008b45] shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <strong className="block text-[13px] text-ink truncate">
+                                {h.opportunity?.title || 'Holding'}
+                              </strong>
+                              <span className="text-[11px] text-[#68736d] block truncate">
+                                {h.planName || 'Standard'} {h.ratePercent ? `(${h.ratePercent}%)` : ''} • Acquired{' '}
+                                {new Date(h.dateAcquired).toLocaleDateString()}
+                              </span>
+                            </div>
+                          </div>
+                          <strong className="text-[13px] font-manrope font-bold text-[#008b45] shrink-0">
+                            {formatCurrency(h.totalAmount)}
+                          </strong>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+                {rolloverHoldingIds.length > 0 && (
+                  <p className="text-[11px] text-[#68736d] mt-[6px]">
+                    Selected holdings will be marked <strong>Completed</strong> and their future pending payouts will be <strong>Cancelled</strong> so they never double-pay. Past paid payouts remain intact.
+                  </p>
+                )}
+              </div>
+
+              {/* Source 2 & 3: Wallet Compounding & Fresh Bank Top-Up */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-[14px]">
+                <div>
+                  <div className="flex items-center justify-between mb-[5px]">
+                    <label className="text-[12px] font-bold text-ink">
+                      2. Wallet Returns to Add (₦)
+                    </label>
+                    {user.walletBalance > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRolloverUnitsTouched(false);
+                          setRolloverWalletAmount(String(user.walletBalance));
+                        }}
+                        className="text-[11px] font-bold text-[#008b45] hover:underline"
+                      >
+                        Use Full ({formatCurrency(user.walletBalance)})
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    max={user.walletBalance || 0}
+                    step="0.01"
+                    value={rolloverWalletAmount}
+                    onChange={e => {
+                      setRolloverUnitsTouched(false);
+                      setRolloverWalletAmount(e.target.value);
+                    }}
+                    className="w-full h-[44px] bg-[#f7f9f7] rounded-[10px] px-[14px] text-[13px] border border-black/10 outline-none focus:border-[#008b45]"
+                  />
+                  <span className="text-[10px] text-[#68736d] mt-[3px] block">
+                    Available wallet balance: {formatCurrency(user.walletBalance || 0)}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[12px] font-bold text-ink mb-[5px]">
+                    3. Fresh Bank Deposit Top-Up (₦)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={rolloverFreshAmount}
+                    onChange={e => {
+                      setRolloverUnitsTouched(false);
+                      setRolloverFreshAmount(e.target.value);
+                    }}
+                    placeholder="280000"
+                    className="w-full h-[44px] bg-[#f7f9f7] rounded-[10px] px-[14px] text-[13px] border border-black/10 outline-none focus:border-[#008b45]"
+                  />
+                  <span className="text-[10px] text-[#68736d] mt-[3px] block">
+                    Only this fresh amount counts as new bank cash inflow.
+                  </span>
+                </div>
+              </div>
+
+              {rolloverFreshNum > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-[12px] items-center bg-[#f7f9f7] p-[12px] rounded-[12px] border border-black/5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-ink mb-[4px]">
+                      Bank Transfer Reference (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={rolloverBankRef}
+                      onChange={e => setRolloverBankRef(e.target.value)}
+                      placeholder="e.g. MONIE-84920"
+                      className="w-full h-[38px] bg-white rounded-[8px] px-[12px] text-[12px] border border-black/10 outline-none focus:border-[#008b45]"
+                    />
+                  </div>
+                  <label className="flex items-start gap-[8px] text-[11px] text-[#4a554f] cursor-pointer pt-[14px]">
+                    <input
+                      type="checkbox"
+                      checked={rolloverTriggerComm}
+                      onChange={e => setRolloverTriggerComm(e.target.checked)}
+                      className="mt-[2px] accent-[#008b45]"
+                    />
+                    <span>
+                      Trigger sales agent commission on <strong>fresh cash ({formatCurrency(rolloverFreshNum)})</strong> only.
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {/* Live Consolidated Total Card */}
+              <div className="bg-[#102218] text-white rounded-[16px] p-[16px_18px] space-y-[8px]">
+                <div className="flex flex-wrap items-center justify-between gap-[10px]">
+                  <div>
+                    <span className="text-[10px] uppercase tracking-wider font-bold text-[#a6baa9] block">
+                      New Consolidated Cycle Capital
+                    </span>
+                    <strong className="font-manrope text-[26px] font-extrabold text-[#a9e7bd] leading-none">
+                      {formatCurrency(rolloverTotalCapital)}
+                    </strong>
+                  </div>
+                  {rolloverTargetOpp?.category === 'farm' && rolloverTargetPlan && rolloverTotalCapital > 0 && (
+                    <div className="text-right">
+                      <span className="text-[10px] uppercase tracking-wider font-bold text-[#a6baa9] block">
+                        Scheduled Payout ({rolloverTargetPlan.name})
+                      </span>
+                      <strong className="font-manrope text-[16px] font-bold text-white">
+                        {formatCurrency(rolloverTotalCapital * (rolloverTargetPlan.ratePercent / 100))} /{' '}
+                        {rolloverTargetPlan.intervalMonths === 1
+                          ? 'mo'
+                          : `${rolloverTargetPlan.intervalMonths} mos`}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+                <div className="text-[11px] text-[#a6baa9] pt-[6px] border-t border-white/10 flex flex-wrap gap-x-[14px] gap-y-[4px]">
+                  <span>Rolled: <strong className="text-white">{formatCurrency(rolloverRolledPrincipal)}</strong></span>
+                  <span>Wallet: <strong className="text-white">{formatCurrency(rolloverWalletNum)}</strong></span>
+                  <span>Fresh Top-Up: <strong className="text-white">{formatCurrency(rolloverFreshNum)}</strong></span>
+                </div>
+              </div>
+
+              {/* Step 4: Target Investment & Return Plan */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-[12px]">
+                <div>
+                  <label className="block text-[12px] font-bold text-ink mb-[5px]">
+                    Target Opportunity
+                  </label>
+                  <select
+                    value={rolloverOppId}
+                    onChange={e => {
+                      setRolloverUnitsTouched(false);
+                      setRolloverOppId(e.target.value);
+                    }}
+                    required
+                    className="w-full h-[44px] bg-[#f7f9f7] rounded-[10px] px-[14px] text-[13px] border border-black/10 outline-none focus:border-[#008b45]"
+                  >
+                    {opportunities.map((o: any) => (
+                      <option key={o.id} value={o.id}>
+                        {o.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {rolloverTargetOpp?.category === 'farm' && returnPlans.length > 0 && (
+                  <div>
+                    <label className="block text-[12px] font-bold text-ink mb-[5px]">
+                      New Return Plan
+                    </label>
+                    <select
+                      value={rolloverPlanId}
+                      onChange={e => setRolloverPlanId(e.target.value)}
+                      required
+                      className="w-full h-[44px] bg-[#f7f9f7] rounded-[10px] px-[14px] text-[13px] border border-black/10 outline-none focus:border-[#008b45]"
+                    >
+                      {returnPlans.map((p: any) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.ratePercent}% every {p.intervalMonths === 1 ? 'month' : `${p.intervalMonths} months`})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-[12px] font-bold text-ink mb-[5px]">
+                    Units / Slots
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={rolloverUnits}
+                    onChange={e => {
+                      setRolloverUnitsTouched(true);
+                      setRolloverUnits(e.target.value);
+                    }}
+                    className="w-full h-[44px] bg-[#f7f9f7] rounded-[10px] px-[14px] text-[13px] border border-black/10 outline-none focus:border-[#008b45]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[12px] font-bold text-ink mb-[5px]">
+                    New Cycle Start Date
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={rolloverStartDate}
+                    onChange={e => setRolloverStartDate(e.target.value)}
+                    className="w-full h-[44px] bg-[#f7f9f7] rounded-[10px] px-[14px] text-[13px] border border-black/10 outline-none focus:border-[#008b45]"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-[10px] text-[12px] text-ink cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={rolloverNotify}
+                  onChange={e => setRolloverNotify(e.target.checked)}
+                  className="accent-[#008b45]"
+                />
+                <span>Send rollover &amp; new cycle confirmation email + dashboard notification to customer</span>
+              </label>
+
+              <div className="pt-[6px] flex gap-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setIsRolloverOpen(false)}
+                  className="flex-1 py-[12px] bg-white border border-black/10 text-ink font-bold rounded-full text-[13px]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={loading || rolloverTotalCapital <= 0}
+                  className="flex-1 py-[12px] bg-[#008b45] text-white font-bold rounded-full text-[13px] hover:bg-[#007339] disabled:opacity-50"
+                >
+                  {loading
+                    ? 'Processing Rollover...'
+                    : `Confirm Rollover (${formatCurrency(rolloverTotalCapital)})`}
                 </button>
               </div>
             </form>

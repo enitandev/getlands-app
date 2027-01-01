@@ -193,9 +193,10 @@ export default async function ManageHoldingPage({ params }: { params: Promise<{ 
               <div className="divide-y divide-black/5 px-[20px]">
                 {holding.payouts.map((p: any) => {
                   const isPaid = p.status === 'PAID';
+                  const isCancelled = p.status === 'CANCELLED';
                   const isPrincipal = p.type === 'PRINCIPAL_RETURN';
                   return (
-                    <div key={p.id} className="py-[14px] flex items-center justify-between gap-[12px]">
+                    <div key={p.id} className={`py-[14px] flex items-center justify-between gap-[12px] ${isCancelled ? 'opacity-60' : ''}`}>
                       <div>
                         <strong className="block text-[13px] text-ink">
                           {isPrincipal ? 'Principal Return (Maturity)' : 'Cycle ROI Payout'}
@@ -206,15 +207,17 @@ export default async function ManageHoldingPage({ params }: { params: Promise<{ 
                         </span>
                       </div>
                       <div className="flex items-center gap-[10px]">
-                        <strong className="text-[14px] font-manrope text-ink">
+                        <strong className={`text-[14px] font-manrope ${isCancelled ? 'text-[#7a847f] line-through' : 'text-ink'}`}>
                           {formatCurrency(p.amount)}
                         </strong>
                         <span className={`px-[9px] py-[3px] rounded-full text-[10px] font-bold uppercase tracking-wider ${
                           isPaid
                             ? 'bg-[#ecfdf5] text-[#065f46] border border-[#a7f3d0]'
-                            : 'bg-[#f4f7f5] text-[#4a554f] border border-black/5'
+                            : isCancelled
+                              ? 'bg-gray-100 text-gray-500 border border-gray-200'
+                              : 'bg-[#f4f7f5] text-[#4a554f] border border-black/5'
                         }`}>
-                          {isPaid ? 'Paid' : 'Scheduled'}
+                          {isPaid ? 'Paid' : isCancelled ? 'Rolled Over' : 'Scheduled'}
                         </span>
                       </div>
                     </div>
