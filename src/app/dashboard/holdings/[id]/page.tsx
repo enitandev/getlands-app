@@ -13,14 +13,17 @@ export default async function ManageHoldingPage({ params }: { params: Promise<{ 
   
   if (!session || !session.userId) redirect('/login');
 
-  const holding = await prisma.holding.findUnique({
-    where: { id: resolvedParams.id },
-    include: {
-      opportunity: true,
-      cohort: true,
-      payouts: { orderBy: { dueDate: 'asc' } }
-    }
-  });
+  const [holding, platformSettings] = await Promise.all([
+    prisma.holding.findUnique({
+      where: { id: resolvedParams.id },
+      include: {
+        opportunity: true,
+        cohort: true,
+        payouts: { orderBy: { dueDate: 'asc' } }
+      }
+    }),
+    prisma.platformSetting.findUnique({ where: { id: 'global' } })
+  ]);
 
   if (!holding || holding.userId !== session.userId) redirect('/dashboard');
 
@@ -432,15 +435,15 @@ export default async function ManageHoldingPage({ params }: { params: Promise<{ 
                 <div className="bg-white/5 border border-white/10 rounded-lg p-3 text-[11px] text-white/90 space-y-1.5">
                   <div className="flex justify-between items-center">
                     <span className="text-white/60">Bank:</span>
-                    <span className="font-bold">Moniepoint Microfinance Bank</span>
+                    <span className="font-bold">{platformSettings?.corporateBankName || 'Moniepoint Microfinance Bank'}</span>
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-white/60">Account Number:</span>
-                    <span className="font-bold text-[#a9e7bd] font-mono text-[12px] tracking-wider">9133485636</span>
+                    <span className="font-bold text-[#a9e7bd] font-mono text-[12px] tracking-wider">{platformSettings?.corporateAccountNumber || '9133485636'}</span>
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-white/60">Account Name:</span>
-                    <span className="font-bold">GETLANDS</span>
+                    <span className="font-bold">{platformSettings?.corporateAccountName || 'GETLANDS'}</span>
                   </div>
                   <div className="flex justify-between items-center pt-1.5 border-t border-white/10">
                     <span className="text-white/60">Payment Ref:</span>

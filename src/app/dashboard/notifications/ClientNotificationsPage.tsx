@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { markNotificationAsRead, markAllNotificationsAsRead, deleteNotificationAction, clearReadNotificationsAction } from '@/app/actions/notifications';
@@ -20,10 +20,12 @@ type NotificationItem = {
 
 export default function ClientNotificationsPage({
   initialNotifications,
-  portalType = 'customer'
+  portalType = 'customer',
+  userId
 }: {
   initialNotifications: NotificationItem[];
   portalType?: 'customer' | 'agent';
+  userId?: string;
 }) {
   const router = useRouter();
   const isAllowedForPortal = (n: NotificationItem) => {
@@ -37,9 +39,46 @@ export default function ClientNotificationsPage({
   };
 
   const [notifications, setNotifications] = useState<NotificationItem[]>(() => initialNotifications.filter(isAllowedForPortal));
-  const [filterTab, setFilterTab] = useState<'all' | 'transactions' | 'updates' | 'unread'>('all');
+  const [filterTab, setFilterTab] = useState<'all' | 'transactions' | 'messages' | 'updates' | 'unread'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
+
+  const emitSyncEvent = () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('getlands:notifications-updated'));
+    }
+  };
+
+  useEffect(() => {
+    if (!userId) return;
+    let isMounted = true;
+    const syncAlerts = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      try {
+        const { getLatestNotifications } = await import('@/app/actions/polling');
+        const latest = await getLatestNotifications(userId, portalType);
+        if (latest && Array.isArray(latest) && isMounted) {
+          setNotifications(latest.filter(isAllowedForPortal));
+        }
+      } catch (err) {
+        console.error('Notification center polling error:', err);
+      }
+    };
+
+    const interval = setInterval(syncAlerts, 12000);
+    const onVisibility = () => {
+      if (!document.hidden) syncAlerts();
+    };
+    const onExternalSync = () => syncAlerts();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('getlands:notifications-updated', onExternalSync);
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('getlands:notifications-updated', onExternalSync);
+    };
+  }, [userId, portalType]);
 
   const unreadCount = notifications.filter(n => isAllowedForPortal(n) && n.unread).length;
 
@@ -47,12 +86,14 @@ export default function ClientNotificationsPage({
     if (e) e.stopPropagation();
     setNotifications(prev => prev.map(n => n.id === id ? { ...n, unread: false } : n));
     await markNotificationAsRead(id);
+    emitSyncEvent();
   };
 
   const handleMarkAllAsRead = async () => {
     setIsProcessing(true);
     setNotifications(prev => prev.map(n => ({ ...n, unread: false })));
     await markAllNotificationsAsRead();
+    emitSyncEvent();
     toast('All notifications marked as read', 'success');
     setIsProcessing(false);
   };
@@ -61,6 +102,7 @@ export default function ClientNotificationsPage({
     e.stopPropagation();
     setNotifications(prev => prev.filter(n => n.id !== id));
     await deleteNotificationAction(id);
+    emitSyncEvent();
     toast('Notification removed', 'info');
   };
 
@@ -69,6 +111,7 @@ export default function ClientNotificationsPage({
     setIsProcessing(true);
     setNotifications(prev => prev.filter(n => n.unread));
     await clearReadNotificationsAction(portalType);
+    emitSyncEvent();
     toast('Read notifications cleared', 'success');
     setIsProcessing(false);
   };
@@ -108,6 +151,12 @@ export default function ClientNotificationsPage({
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
           </div>
         );
+      case 'MESSAGE':
+        return (
+          <div className="w-10 h-10 rounded-full bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+          </div>
+        );
       case 'UPDATE':
       case 'MARKETING':
         return (
@@ -131,7 +180,8 @@ export default function ClientNotificationsPage({
     // Tab filter
     if (filterTab === 'unread' && !n.unread) return false;
     if (filterTab === 'transactions' && n.type !== 'TRANSACTION') return false;
-    if (filterTab === 'updates' && n.type === 'TRANSACTION') return false;
+    if (filterTab === 'messages' && n.type !== 'MESSAGE') return false;
+    if (filterTab === 'updates' && (n.type === 'TRANSACTION' || n.type === 'MESSAGE')) return false;
 
     // Search query
     if (searchQuery.trim()) {
@@ -220,6 +270,17 @@ export default function ClientNotificationsPage({
             }`}
           >
             Financial & Wallet
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilterTab('messages')}
+            className={`px-4 py-2 rounded-full text-[13px] font-bold transition-all whitespace-nowrap ${
+              filterTab === 'messages' 
+                ? 'bg-[#008b45] text-white shadow-sm' 
+                : 'text-[#68736d] hover:text-ink hover:bg-gray-100'
+            }`}
+          >
+            Messages
           </button>
           <button
             type="button"

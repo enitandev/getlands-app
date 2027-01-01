@@ -55,25 +55,33 @@ export async function requestWithdrawalAction(formData: FormData) {
     const fee = Math.round(((amount * feeRate) / 100) * 100) / 100;
     const netAmount = Math.max(0, amount - fee);
 
-    // 3. Create the withdrawal transaction (status: pending)
-    const transaction = await prisma.transaction.create({
-      data: {
-        userId: user.id,
-        type: 'withdrawal',
-        amount: amount,
-        fee: fee,
-        netAmount: netAmount,
-        status: 'pending',
-        reference: `WDL-${Date.now()}-${Math.floor(Math.random() * 1000)}`
-      }
-    });
+    // 3. Atomically deduct wallet balance (only if balance >= amount) and create pending withdrawal transaction
+    const transaction = await prisma.$transaction(async (tx) => {
+      const updated = await tx.user.updateMany({
+        where: {
+          id: user.id,
+          walletBalance: { gte: amount }
+        },
+        data: {
+          walletBalance: { decrement: amount }
+        }
+      });
 
-    // 4. Deduct the full gross amount from wallet balance immediately (locked)
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        walletBalance: { decrement: amount }
+      if (updated.count === 0) {
+        throw new Error("Insufficient wallet balance");
       }
+
+      return await tx.transaction.create({
+        data: {
+          userId: user.id,
+          type: 'withdrawal',
+          amount: amount,
+          fee: fee,
+          netAmount: netAmount,
+          status: 'pending',
+          reference: `WDL-${Date.now()}-${Math.floor(Math.random() * 1000)}`
+        }
+      });
     });
 
     // 5. Create customer confirmation notification
@@ -91,10 +99,10 @@ export async function requestWithdrawalAction(formData: FormData) {
       }
     });
 
-    // 6. Send direct admin notifications
+    // 6. Send direct admin notifications + operational email alerts
     const admins = await prisma.user.findMany({
       where: { role: 'admin' },
-      select: { id: true }
+      select: { id: true, firstName: true, email: true }
     });
     for (const adm of admins) {
       await prisma.notification.create({
@@ -107,6 +115,26 @@ export async function requestWithdrawalAction(formData: FormData) {
           actionText: 'Process Withdrawal'
         }
       });
+    }
+
+    try {
+      const { sendAdminOperationalAlertEmail } = await import('@/lib/email');
+      await Promise.all(
+        admins
+          .filter(a => a.email)
+          .map(adm =>
+            sendAdminOperationalAlertEmail(
+              adm.email,
+              adm.firstName,
+              `New Withdrawal Request: ₦${amount.toLocaleString()}`,
+              `${user.firstName} ${user.lastName} (${user.email}) requested a bank withdrawal of ₦${amount.toLocaleString()} (Net wire: ₦${netAmount.toLocaleString()}, Fee: ₦${fee.toLocaleString()}). Ref: ${transaction.reference}.`,
+              '/admin/finance?tab=withdrawals',
+              'Process Withdrawal'
+            ).catch(err => console.error('Admin withdrawal email error:', err))
+          )
+      );
+    } catch (admEmailErr) {
+      console.error('Failed to send admin withdrawal alert email:', admEmailErr);
     }
 
     // 7. Send confirmation email to customer

@@ -8,23 +8,26 @@ import { revalidatePath } from 'next/cache';
 import crypto from 'crypto';
 
 export async function addLegacyCustomerAction(formData: FormData) {
-  const firstName = formData.get('firstName') as string;
-  const lastName = formData.get('lastName') as string;
-  const email = formData.get('email') as string;
+  const session = await getSession();
+  if (!session || session.role !== 'admin') return { error: 'Unauthorized' };
+
+  const firstName = ((formData.get('firstName') as string) || '').trim();
+  const lastName = ((formData.get('lastName') as string) || '').trim();
+  const email = ((formData.get('email') as string) || '').trim().toLowerCase();
   const phone = formData.get('phone') as string;
 
   if (!firstName || !lastName || !email) return { error: 'Missing required fields' };
 
-  const existing = await prisma.user.findUnique({ where: { email } });
+  const existing = await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } });
   if (existing) return { error: 'Customer with this email already exists' };
 
   // Generate random password (will not be used by the user, but required by schema)
   const bcrypt = require('bcryptjs');
-  const tempPassword = Math.random().toString(36).slice(-10) + '!A1';
+  const tempPassword = crypto.randomBytes(16).toString('hex') + '!A1';
   const hashedPassword = await bcrypt.hash(tempPassword, 10);
 
-  // Generate secure reset token for account claiming
-  const resetToken = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+  // Generate cryptographically secure reset token for account claiming
+  const resetToken = crypto.randomBytes(32).toString('hex');
   // Set expiry to 7 days for claim links
   const resetExpires = new Date(Date.now() + 7 * 24 * 3600000);
 
@@ -52,6 +55,9 @@ export async function addLegacyCustomerAction(formData: FormData) {
 }
 
 export async function assignOpportunityAction(formData: FormData) {
+  const session = await getSession();
+  if (!session || session.role !== 'admin') return { error: 'Unauthorized' };
+
   const userId = formData.get('userId') as string;
   const opportunityId = formData.get('opportunityId') as string;
   const amountPaid = parseFloat(formData.get('amountPaid') as string);
@@ -239,10 +245,13 @@ export async function deleteCustomerAction(userId: string) {
 }
 
 export async function sendInviteAction(userId: string) {
+  const session = await getSession();
+  if (!session || session.role !== 'admin') return { error: 'Unauthorized' };
+
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) return { error: 'User not found' };
 
-  const resetToken = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+  const resetToken = crypto.randomBytes(32).toString('hex');
   const resetExpires = new Date(Date.now() + 7 * 24 * 3600000);
 
   await prisma.user.update({
@@ -631,6 +640,9 @@ export async function deleteScheduledPayoutAction(payoutId: string) {
 }
 
 export async function appointSalesAgentAction(userId: string) {
+  const session = await getSession();
+  if (!session || session.role !== 'admin') throw new Error("Unauthorized");
+
   const existing = await prisma.user.findUnique({ where: { id: userId } });
   if (!existing) throw new Error("User not found");
 
@@ -654,6 +666,9 @@ export async function appointSalesAgentAction(userId: string) {
 }
 
 export async function removeSalesAgentAction(userId: string) {
+  const session = await getSession();
+  if (!session || session.role !== 'admin') throw new Error("Unauthorized");
+
   await prisma.user.update({
     where: { id: userId },
     data: { role: 'customer' }

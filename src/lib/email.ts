@@ -1177,3 +1177,89 @@ export async function sendRolloverConfirmationEmail(
     html
   );
 }
+
+export async function sendNewMessageEmail(
+  email: string,
+  recipientFirstName: string,
+  senderName: string,
+  senderRoleLabel: string,
+  messagePreview: string,
+  chatPath: string,
+  hasAttachment = false
+) {
+  const fullUrl = chatPath.startsWith('http') ? chatPath : `https://getlands.ng${chatPath}`;
+  const previewText = messagePreview || (hasAttachment ? 'Sent a file attachment.' : 'Sent you a message.');
+
+  const html = `
+    <div style="background-color: #f4f7f5; padding: 32px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+      <div style="max-width: 580px; margin: 0 auto; background-color: #ffffff; border-radius: 20px; overflow: hidden; border: 1px solid #e5ebe7; box-shadow: 0 8px 28px rgba(0,0,0,0.04);">
+        <div style="background-color: #182a20; padding: 22px 28px;">
+          <div style="font-size: 19px; font-weight: 800; color: #ffffff;">Getlands</div>
+          <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: #a9e7bd; margin-top: 3px;">
+            New Message Alert
+          </div>
+        </div>
+        <div style="padding: 28px;">
+          <p style="margin: 0 0 12px 0; font-size: 15px; color: #182a20;">
+            Hello <strong>${recipientFirstName}</strong>,
+          </p>
+          <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.6; color: #4a554f;">
+            <strong>${senderName}</strong> (${senderRoleLabel}) sent you a new message on Getlands:
+          </p>
+          <div style="margin: 16px 0 24px 0; padding: 16px 18px; background-color: #f7faf8; border-left: 4px solid #008b45; border-radius: 10px; font-size: 14px; line-height: 1.6; color: #182a20;">
+            &ldquo;${previewText}&rdquo;
+            ${hasAttachment ? '<div style="margin-top: 8px; font-size: 12px; color: #008b45; font-weight: 700;">📎 Includes file attachment</div>' : ''}
+          </div>
+          <div style="text-align: center; margin: 22px 0 6px 0;">
+            <a href="${fullUrl}" style="display: inline-block; background-color: #008b45; color: #ffffff; padding: 13px 26px; text-decoration: none; border-radius: 999px; font-weight: 700; font-size: 14px;">
+              Open Conversation &amp; Reply
+            </a>
+          </div>
+        </div>
+        <div style="padding: 16px 28px; background-color: #fafcfb; border-top: 1px solid #eef3ef; font-size: 12px; color: #7a847f;">
+          Getlands Support &amp; Advisory Desk &middot; <a href="https://getlands.ng" style="color: #008b45; text-decoration: none; font-weight: 600;">getlands.ng</a>
+        </div>
+      </div>
+    </div>
+  `;
+
+  await sendResendEmail(email, `New Message from ${senderName} on Getlands`, html);
+}
+
+export async function sendAdminOperationalAlertEmail(
+  email: string,
+  adminFirstName: string,
+  title: string,
+  summary: string,
+  actionPath: string,
+  actionLabel = 'Open Admin Desk'
+) {
+  const fullUrl = actionPath.startsWith('http') ? actionPath : `https://getlands.ng${actionPath}`;
+
+  const html = `
+    <div style="background-color: #f4f7f5; padding: 32px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+      <div style="max-width: 580px; margin: 0 auto; background-color: #ffffff; border-radius: 20px; overflow: hidden; border: 1px solid #e5ebe7;">
+        <div style="background-color: #182a20; padding: 22px 28px;">
+          <div style="font-size: 19px; font-weight: 800; color: #ffffff;">Getlands Admin Operations</div>
+          <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: #a9e7bd; margin-top: 3px;">
+            Action Required
+          </div>
+        </div>
+        <div style="padding: 28px;">
+          <p style="margin: 0 0 10px 0; font-size: 14px; color: #4a554f;">Hi ${adminFirstName},</p>
+          <h2 style="margin: 0 0 12px 0; font-size: 20px; font-weight: 800; color: #182a20;">${title}</h2>
+          <p style="margin: 0 0 24px 0; font-size: 14px; line-height: 1.65; color: #4a554f;">
+            ${summary}
+          </p>
+          <div style="text-align: center;">
+            <a href="${fullUrl}" style="display: inline-block; background-color: #008b45; color: #ffffff; padding: 13px 26px; text-decoration: none; border-radius: 999px; font-weight: 700; font-size: 14px;">
+              ${actionLabel}
+            </a>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  await sendResendEmail(email, `[Getlands Admin] ${title}`, html);
+}

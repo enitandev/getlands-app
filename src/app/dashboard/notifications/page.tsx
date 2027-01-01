@@ -32,6 +32,7 @@ export default async function DashboardNotificationsPage() {
     <ClientNotificationsPage 
       initialNotifications={JSON.parse(JSON.stringify(notifications))}
       portalType="customer"
+      userId={session.userId as string}
     />
   );
 }

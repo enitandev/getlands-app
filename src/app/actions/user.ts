@@ -173,21 +173,52 @@ export async function submitKycAction(formData: FormData) {
       }
     });
 
-    // Notify admins of new KYC verification request
-    const admins = await prisma.user.findMany({
-      where: { role: 'admin' },
-      select: { id: true }
-    });
+    // Notify admins of new KYC verification request + email alert
+    const [submittingUser, admins] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: session.userId as string },
+        select: { firstName: true, lastName: true, email: true }
+      }),
+      prisma.user.findMany({
+        where: { role: 'admin' },
+        select: { id: true, firstName: true, email: true }
+      })
+    ]);
+    const customerLabel = submittingUser
+      ? `${submittingUser.firstName} ${submittingUser.lastName}`.trim()
+      : 'A customer';
+
     for (const adm of admins) {
       await prisma.notification.create({
         data: {
           userId: adm.id,
           type: 'SYSTEM',
           title: 'New KYC Submission',
-          message: 'A customer submitted identity verification documents for review.',
-          linkUrl: `/admin/customers/${session.userId}`
+          message: `${customerLabel} submitted identity verification documents for compliance review.`,
+          linkUrl: `/admin/customers/${session.userId}`,
+          actionText: 'Review KYC'
         }
       });
+    }
+
+    try {
+      const { sendAdminOperationalAlertEmail } = await import('@/lib/email');
+      await Promise.all(
+        admins
+          .filter(a => a.email)
+          .map(adm =>
+            sendAdminOperationalAlertEmail(
+              adm.email,
+              adm.firstName,
+              `New KYC Documents Submitted by ${customerLabel}`,
+              `${customerLabel}${submittingUser?.email ? ` (${submittingUser.email})` : ''} uploaded identity and utility bill documents awaiting KYC verification.`,
+              `/admin/customers/${session.userId}`,
+              'Review KYC'
+            ).catch(err => console.error('Admin KYC email error:', err))
+          )
+      );
+    } catch (e) {
+      console.error('Failed to send admin KYC email:', e);
     }
 
     revalidatePath('/dashboard/settings');

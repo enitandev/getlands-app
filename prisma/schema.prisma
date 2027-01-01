@@ -446,11 +446,16 @@ model Message {
   conversationId String
   senderId       String
   text           String       @db.Text
+  attachmentUrl  String?
+  attachmentName String?
+  attachmentType String?
   read           Boolean      @default(false)
   createdAt      DateTime     @default(now())
 
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User         @relation(fields: [senderId], references: [id])
+
+  @@index([conversationId, createdAt])
 }
 
 model Prospect {

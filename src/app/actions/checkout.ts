@@ -82,22 +82,42 @@ export async function fundWalletAction(formData: FormData) {
     }
   });
 
-  // Notify Admins
+  // Notify Admins + send operational email alert
   const admins = await prisma.user.findMany({
     where: { role: 'admin' },
-    select: { id: true }
+    select: { id: true, firstName: true, email: true }
   });
   if (admins.length > 0) {
+    const customerLabel = user ? `${user.firstName} ${user.lastName}` : 'A customer';
     await prisma.notification.createMany({
       data: admins.map(adm => ({
         userId: adm.id,
         type: 'TRANSACTION',
         title: 'New Wallet Deposit Pending Verification',
-        message: `${user ? `${user.firstName} ${user.lastName}` : 'A customer'} submitted a wallet deposit of ₦${amount.toLocaleString()} (Ref: ${reference}).`,
+        message: `${customerLabel} submitted a wallet deposit of ₦${amount.toLocaleString()} (Ref: ${reference}).`,
         linkUrl: '/admin/finance?tab=pending',
         actionText: 'Verify Receipt'
       }))
     });
+    try {
+      const { sendAdminOperationalAlertEmail } = await import('@/lib/email');
+      await Promise.all(
+        admins
+          .filter(a => a.email)
+          .map(adm =>
+            sendAdminOperationalAlertEmail(
+              adm.email,
+              adm.firstName,
+              `New Wallet Deposit Pending: ₦${amount.toLocaleString()}`,
+              `${customerLabel} submitted a wallet deposit receipt of ₦${amount.toLocaleString()} (Ref: ${reference}) awaiting finance verification.`,
+              '/admin/finance?tab=pending',
+              'Verify Receipt'
+            ).catch(err => console.error('Admin deposit email error:', err))
+          )
+      );
+    } catch (e) {
+      console.error('Failed to send admin deposit email:', e);
+    }
   }
 
   revalidatePath('/dashboard/wallet');
@@ -162,38 +182,47 @@ export async function checkoutAction(formData: FormData) {
       return;
     }
 
-    // 1. Deduct wallet
-    await prisma.user.update({
-      where: { id: userId },
-      data: { walletBalance: { decrement: totalAmount } }
-    });
+    // 1. Atomically deduct wallet (only if balance >= totalAmount), create transaction & active holding
+    const { holding } = await prisma.$transaction(async (dbTx) => {
+      const updated = await dbTx.user.updateMany({
+        where: {
+          id: userId,
+          walletBalance: { gte: totalAmount }
+        },
+        data: { walletBalance: { decrement: totalAmount } }
+      });
 
-    // 2. Create success transaction
-    const tx = await prisma.transaction.create({
-      data: {
-        userId,
-        type: 'investment',
-        amount: totalAmount,
-        status: 'success',
-        reference: `INV-W-${Math.random().toString(36).substring(2, 9).toUpperCase()}`
+      if (updated.count === 0) {
+        throw new Error('Insufficient wallet balance');
       }
-    });
 
-    // 3. Create active holding
-    const holding = await prisma.holding.create({
-      data: {
-        userId,
-        opportunityId,
-        cohortId,
-        totalAmount,
-        units,
-        status: 'active',
-        transactionId: tx.id,
-        referenceCode: tx.reference,
-        paymentStatus: 'paid_in_full',
-        totalContractPrice: totalAmount,
-        ...planData
-      }
+      const tx = await dbTx.transaction.create({
+        data: {
+          userId,
+          type: 'investment',
+          amount: totalAmount,
+          status: 'success',
+          reference: `INV-W-${Math.random().toString(36).substring(2, 9).toUpperCase()}`
+        }
+      });
+
+      const createdHolding = await dbTx.holding.create({
+        data: {
+          userId,
+          opportunityId,
+          cohortId,
+          totalAmount,
+          units,
+          status: 'active',
+          transactionId: tx.id,
+          referenceCode: tx.reference,
+          paymentStatus: 'paid_in_full',
+          totalContractPrice: totalAmount,
+          ...planData
+        }
+      });
+
+      return { tx, holding: createdHolding };
     });
 
     // Generate schedule
@@ -360,10 +389,10 @@ export async function checkoutAction(formData: FormData) {
       }
     });
 
-    // Notify Admins
+    // Notify Admins + send operational email alert
     const admins = await prisma.user.findMany({
       where: { role: 'admin' },
-      select: { id: true }
+      select: { id: true, firstName: true, email: true }
     });
     if (admins.length > 0) {
       await prisma.notification.createMany({
@@ -376,6 +405,25 @@ export async function checkoutAction(formData: FormData) {
           actionText: 'Verify Payment'
         }))
       });
+      try {
+        const { sendAdminOperationalAlertEmail } = await import('@/lib/email');
+        await Promise.all(
+          admins
+            .filter(a => a.email)
+            .map(adm =>
+              sendAdminOperationalAlertEmail(
+                adm.email,
+                adm.firstName,
+                `New Investment Transfer: ₦${totalAmount.toLocaleString()}`,
+                `${user.firstName} ${user.lastName} uploaded bank transfer proof of ₦${totalAmount.toLocaleString()} for ${opp?.title || 'an opportunity'} (Ref: ${reference}).`,
+                '/admin/finance?tab=pending',
+                'Verify Payment'
+              ).catch(err => console.error('Admin investment email error:', err))
+            )
+        );
+      } catch (e) {
+        console.error('Failed to send admin investment alert email:', e);
+      }
     }
 
     revalidatePath('/dashboard');

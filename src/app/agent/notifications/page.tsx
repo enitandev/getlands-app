@@ -32,6 +32,7 @@ export default async function AgentNotificationsPage() {
     <ClientNotificationsPage 
       initialNotifications={JSON.parse(JSON.stringify(notifications))}
       portalType="agent"
+      userId={session.userId as string}
     />
   );
 }

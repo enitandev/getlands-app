@@ -7,18 +7,21 @@ import { cookies } from 'next/headers';
 import crypto from 'crypto';
 
 export async function loginAction(formData: FormData) {
-  const email = formData.get('email') as string;
+  const rawEmail = (formData.get('email') as string) || '';
+  const email = rawEmail.trim().toLowerCase();
   const password = formData.get('password') as string;
 
   if (!email || !password) return { error: 'Email and password required' };
 
-  const user = await prisma.user.findUnique({ where: { email } });
-  if (!user) return { error: 'Invalid email or password' };
+  const user = await prisma.user.findFirst({
+    where: { email: { equals: email, mode: 'insensitive' } }
+  });
+  if (!user || !user.password) return { error: 'Invalid email or password' };
 
   const bcrypt = require('bcryptjs');
   const isValid = await bcrypt.compare(password, user.password);
   
-  if (!isValid && user.password !== "") {
+  if (!isValid) {
     return { error: 'Invalid email or password' };
   }
 
@@ -39,13 +42,15 @@ export async function logoutAction() {
 }
 
 export async function registerAction(formData: FormData) {
-  const name = formData.get('name') as string;
-  const email = formData.get('email') as string;
+  const name = ((formData.get('name') as string) || '').trim();
+  const email = ((formData.get('email') as string) || '').trim().toLowerCase();
   const password = formData.get('password') as string;
 
   if (!name || !email || !password) return { error: 'All fields required' };
 
-  const existing = await prisma.user.findUnique({ where: { email } });
+  const existing = await prisma.user.findFirst({
+    where: { email: { equals: email, mode: 'insensitive' } }
+  });
   if (existing) return { error: 'Email already exists' };
 
   const [firstName, ...lastNameParts] = name.split(' ');
@@ -101,12 +106,12 @@ export async function registerAction(formData: FormData) {
     }
   });
 
-  // Match prospect if they were referred
+  // Match prospect & notify referring Sales Agent if they were referred
   if (referredById) {
     const prospect = await prisma.prospect.findFirst({
       where: { 
         agentId: referredById, 
-        email: email,
+        email: { equals: email, mode: 'insensitive' },
         status: 'PROSPECT'
       }
     });
@@ -115,6 +120,21 @@ export async function registerAction(formData: FormData) {
         where: { id: prospect.id },
         data: { status: 'REGISTERED', convertedUserId: user.id }
       });
+    }
+
+    try {
+      await prisma.notification.create({
+        data: {
+          userId: referredById,
+          type: 'UPDATE',
+          title: 'New Referred Client Signed Up!',
+          message: `${user.firstName} ${user.lastName} (${user.email}) just registered using your referral link. Reach out to guide them through their first acquisition.`,
+          linkUrl: `/agent/messages?clientId=${user.id}`,
+          actionText: 'Message Client'
+        }
+      });
+    } catch (notifErr) {
+      console.error('Failed to notify referrer on signup:', notifErr);
     }
   }
 
@@ -131,17 +151,19 @@ export async function registerAction(formData: FormData) {
 }
 
 export async function requestPasswordResetAction(formData: FormData) {
-  const email = formData.get('email') as string;
+  const email = ((formData.get('email') as string) || '').trim().toLowerCase();
   if (!email) return { error: 'Email is required' };
 
-  const user = await prisma.user.findUnique({ where: { email } });
+  const user = await prisma.user.findFirst({
+    where: { email: { equals: email, mode: 'insensitive' } }
+  });
   if (!user) {
-    // For security, don't reveal if user exists or not
+    // For security, do not reveal whether an email exists
     return { success: true };
   }
 
-  // Generate a simple token
-  const resetToken = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+  // Generate a cryptographically secure token
+  const resetToken = crypto.randomBytes(32).toString('hex');
   // Set expiry to 1 hour from now
   const resetExpires = new Date(Date.now() + 3600000);
 
@@ -153,11 +175,9 @@ export async function requestPasswordResetAction(formData: FormData) {
     }
   });
 
-  // POC: Output the link to server console for testing
-  console.log(`[PASSWORD RESET LINK]: http://localhost:3000/reset-password?token=${resetToken}`);
   await sendPasswordResetEmail(user.email, resetToken);
 
-  return { success: true, token: resetToken };
+  return { success: true };
 }
 
 export async function resetPasswordAction(formData: FormData) {

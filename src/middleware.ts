@@ -25,6 +25,8 @@ export async function middleware(request: NextRequest) {
       response = NextResponse.redirect(new URL('/login', request.url));
     } else if (pathname.startsWith('/admin') && payload.role !== 'admin') {
       response = NextResponse.redirect(new URL('/dashboard', request.url));
+    } else if (pathname.startsWith('/agent') && payload.role !== 'sales' && payload.role !== 'admin') {
+      response = NextResponse.redirect(new URL('/dashboard', request.url));
     }
   } else if (isAuthRoute && payload?.userId) {
     // If logged in and trying to access login/register, redirect to their dashboard

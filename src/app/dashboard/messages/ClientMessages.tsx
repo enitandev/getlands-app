@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from 'react';
-import { sendMessageAction, markMessagesAsRead } from '@/app/actions/messages';
+import { sendMessageWithAttachmentAction, markMessagesAsRead } from '@/app/actions/messages';
+import { toast } from '@/components/ui/Toast';
 
 interface ClientMessagesProps {
   user: {
@@ -39,75 +40,93 @@ export default function ClientMessages({
   });
 
   const [input, setInput] = useState('');
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [isSending, setIsSending] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const activeConv = conversations.find(c => c.id === selectedConvId) || conversations[0];
+  const activeUnreadCount = activeConv
+    ? (activeConv.messages || []).filter((m: any) => !m.read && m.senderId !== user.id).length
+    : 0;
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    if (activeConv?.id) {
-      markMessagesAsRead(activeConv.id).then(() => {
-        setConversations(prev =>
-          prev.map(c => {
-            if (c.id === activeConv.id) {
-              return {
-                ...c,
-                messages: (c.messages || []).map((m: any) =>
-                  m.senderId !== user.id ? { ...m, read: true } : m
-                )
-              };
-            }
-            return c;
-          })
-        );
-      });
-    }
-  }, [activeConv?.messages?.length, activeConv?.id, user.id]);
+  }, [activeConv?.messages?.length, activeConv?.id]);
 
-  // Polling for active conversation messages
   useEffect(() => {
-    if (!activeConv?.id) return;
-
-    let isMounted = true;
-    const fetchLatestMessages = async () => {
-      try {
-        const { getLatestMessages } = await import('@/app/actions/polling');
-        const latest = await getLatestMessages(activeConv.id);
-        if (latest && isMounted) {
-          setConversations(prev =>
-            prev.map(c => {
-              if (c.id === activeConv.id) {
-                const currentLen = c.messages?.length || 0;
-                const latestLen = latest.length;
-                if (
-                  latestLen !== currentLen ||
-                  (latestLen > 0 &&
-                    currentLen > 0 &&
-                    latest[latestLen - 1].id !== c.messages[currentLen - 1].id)
-                ) {
-                  return { ...c, messages: latest };
+    if (!activeConv?.id || activeUnreadCount === 0) return;
+    markMessagesAsRead(activeConv.id).then(res => {
+      if (res?.success) {
+        setConversations(prev =>
+          prev.map(c =>
+            c.id === activeConv.id
+              ? {
+                  ...c,
+                  messages: (c.messages || []).map((m: any) =>
+                    m.senderId !== user.id ? { ...m, read: true } : m
+                  )
                 }
-              }
-              return c;
-            })
-          );
+              : c
+          )
+        );
+      }
+    });
+  }, [activeConv?.id, activeUnreadCount, user.id]);
+
+  // Single-call visibility-aware polling across all customer conversations
+  useEffect(() => {
+    let isMounted = true;
+    const syncInbox = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      try {
+        const { getInboxSnapshot } = await import('@/app/actions/polling');
+        const snapshot = await getInboxSnapshot('customer');
+        if (snapshot && isMounted) {
+          setConversations(prev => {
+            const tempMap = new Map<string, any[]>();
+            for (const c of prev) {
+              const temps = (c.messages || []).filter((m: any) => String(m.id).startsWith('temp-'));
+              if (temps.length > 0) tempMap.set(c.id, temps);
+            }
+            return snapshot.map((c: any) => {
+              const temps = tempMap.get(c.id);
+              return temps ? { ...c, messages: [...(c.messages || []), ...temps] } : c;
+            });
+          });
         }
       } catch (err) {
         console.error("Polling error in ClientMessages:", err);
       }
     };
 
-    const intervalId = setInterval(fetchLatestMessages, 4000);
+    const intervalId = setInterval(syncInbox, 5000);
+    const onVisibility = () => {
+      if (!document.hidden) syncInbox();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       isMounted = false;
       clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [activeConv?.id]);
+  }, []);
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] || null;
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      toast('Attachment must be under 10MB', 'error');
+      e.target.value = '';
+      return;
+    }
+    setPendingFile(file);
+  };
 
   const handleSend = async (textToSend?: string) => {
     const messageText = (textToSend !== undefined ? textToSend : input).trim();
-    if (!messageText || !activeConv || isSending) return;
+    const fileToSend = textToSend === undefined ? pendingFile : null;
+    if ((!messageText && !fileToSend) || !activeConv || isSending) return;
 
     const tempId = `temp-${Date.now()}`;
     const newMsg = {
@@ -115,47 +134,56 @@ export default function ClientMessages({
       text: messageText,
       senderId: user.id,
       conversationId: activeConv.id,
+      attachmentUrl: fileToSend ? URL.createObjectURL(fileToSend) : null,
+      attachmentName: fileToSend ? fileToSend.name : null,
+      attachmentType: fileToSend ? fileToSend.type : null,
       createdAt: new Date().toISOString(),
       read: false
     };
 
     setConversations(prev =>
-      prev.map(c => {
-        if (c.id === activeConv.id) {
-          return {
-            ...c,
-            updatedAt: new Date().toISOString(),
-            messages: [...(c.messages || []), newMsg]
-          };
-        }
-        return c;
-      })
+      prev.map(c =>
+        c.id === activeConv.id
+          ? { ...c, updatedAt: new Date().toISOString(), messages: [...(c.messages || []), newMsg] }
+          : c
+      )
     );
 
     if (textToSend === undefined) {
       setInput('');
+      setPendingFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
     setIsSending(true);
 
     try {
-      const res = await sendMessageAction(activeConv.id, messageText);
-      if (res.success && res.message) {
+      const fd = new FormData();
+      fd.set('conversationId', activeConv.id);
+      fd.set('text', messageText);
+      if (fileToSend) fd.set('attachment', fileToSend);
+
+      const res = await sendMessageWithAttachmentAction(fd);
+      if (res?.success && res.message) {
         setConversations(prev =>
-          prev.map(c => {
-            if (c.id === activeConv.id) {
-              return {
-                ...c,
-                messages: c.messages.map((m: any) =>
-                  m.id === tempId ? res.message : m
-                )
-              };
-            }
-            return c;
-          })
+          prev.map(c =>
+            c.id === activeConv.id
+              ? { ...c, messages: c.messages.map((m: any) => (m.id === tempId ? res.message : m)) }
+              : c
+          )
         );
+      } else {
+        throw new Error(res?.error || 'Failed to send message');
       }
-    } catch (e) {
-      console.error("Failed to send message:", e);
+    } catch (e: any) {
+      toast(e?.message || 'Failed to send message. Please try again.', 'error');
+      setConversations(prev =>
+        prev.map(c =>
+          c.id === activeConv.id
+            ? { ...c, messages: c.messages.filter((m: any) => m.id !== tempId) }
+            : c
+        )
+      );
+      if (textToSend === undefined) setInput(messageText);
     } finally {
       setIsSending(false);
     }
@@ -323,13 +351,35 @@ export default function ClientMessages({
                   }`}
                 >
                   <div
-                    className={`p-[14px] lg:p-[16px] text-[14px] leading-relaxed shadow-xs whitespace-pre-wrap ${
+                    className={`p-[14px] lg:p-[16px] text-[14px] leading-relaxed shadow-xs whitespace-pre-wrap space-y-2 ${
                       isMe
                         ? 'bg-[#008b45] text-white rounded-[20px] rounded-tr-[4px]'
                         : 'bg-white border border-black/5 text-ink rounded-[20px] rounded-tl-[4px]'
                     }`}
                   >
-                    {msg.text}
+                    {msg.attachmentUrl && (
+                      msg.attachmentType?.startsWith('image/') ? (
+                        <a href={msg.attachmentUrl} target="_blank" rel="noreferrer" className="block">
+                          <img
+                            src={msg.attachmentUrl}
+                            alt={msg.attachmentName || 'Attachment'}
+                            className="max-w-[240px] max-h-[200px] rounded-[10px] object-cover border border-black/10"
+                          />
+                        </a>
+                      ) : (
+                        <a
+                          href={msg.attachmentUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className={`inline-flex items-center gap-2 px-3 py-2 rounded-[10px] text-[12px] font-bold underline ${
+                            isMe ? 'bg-white/15 text-white' : 'bg-[#f4f7f5] text-[#008b45]'
+                          }`}
+                        >
+                          📎 {msg.attachmentName || 'Download Attachment'}
+                        </a>
+                      )
+                    )}
+                    {msg.text && <div>{msg.text}</div>}
                   </div>
                   <div className="flex items-center gap-1.5 text-[10px] text-[#7a847f] mt-[4px] px-[6px]">
                     <span>
@@ -374,14 +424,47 @@ export default function ClientMessages({
         ))}
       </div>
 
+      {/* PENDING ATTACHMENT PREVIEW */}
+      {pendingFile && (
+        <div className="px-[20px] py-[8px] bg-[#f4f7f5] border-t border-black/5 flex items-center justify-between text-[12px] shrink-0">
+          <span className="font-bold text-[#182a20] truncate">📎 {pendingFile.name}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setPendingFile(null);
+              if (fileInputRef.current) fileInputRef.current.value = '';
+            }}
+            className="text-red-600 font-bold hover:underline ml-3"
+          >
+            Remove
+          </button>
+        </div>
+      )}
+
       {/* INPUT BAR */}
       <form
         onSubmit={e => {
           e.preventDefault();
           handleSend();
         }}
-        className="p-[16px] lg:p-[20px] bg-white border-t border-black/5 shrink-0 flex items-center gap-3"
+        className="p-[16px] lg:p-[20px] bg-white border-t border-black/5 shrink-0 flex items-center gap-2.5"
       >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*,application/pdf"
+          onChange={handleFileChange}
+          className="hidden"
+        />
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={isSending}
+          className="w-[44px] h-[44px] bg-[#f4f7f5] hover:bg-[#eef3ef] text-[#4a554f] hover:text-[#008b45] rounded-full flex items-center justify-center shrink-0 transition-colors"
+          title="Attach image or PDF receipt (max 10MB)"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
+        </button>
         <input
           type="text"
           placeholder={
@@ -396,7 +479,7 @@ export default function ClientMessages({
         />
         <button
           type="submit"
-          disabled={!input.trim() || isSending}
+          disabled={(!input.trim() && !pendingFile) || isSending}
           className="w-[46px] h-[46px] bg-[#008b45] hover:bg-[#007339] disabled:opacity-40 disabled:hover:bg-[#008b45] text-white rounded-full flex items-center justify-center transition-all shadow-sm shrink-0"
           title="Send message"
         >

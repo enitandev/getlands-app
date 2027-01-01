@@ -7,6 +7,9 @@ import { triggerReferralBonus } from '@/lib/referral';
 
 // SETTINGS ACTIONS
 export async function updatePlatformSettingsAction(formData: FormData) {
+  const session = await getSession();
+  if (!session || session.role !== 'admin') throw new Error("Unauthorized");
+
   const companyName = formData.get('companyName') as string;
   const supportEmail = formData.get('supportEmail') as string;
   const processingFee = parseFloat(formData.get('processingFee') as string);
@@ -43,23 +46,73 @@ export async function updatePlatformSettingsAction(formData: FormData) {
 
 // SALES ACTIONS
 export async function createLeadAction(formData: FormData) {
-  const name = formData.get('name') as string;
-  const email = formData.get('email') as string;
-  const expressedInterest = formData.get('expressedInterest') as string;
+  const name = ((formData.get('name') as string) || '').trim();
+  const email = ((formData.get('email') as string) || '').trim().toLowerCase();
+  const expressedInterest = ((formData.get('expressedInterest') as string) || '').trim();
+
+  if (!name || !email) return;
 
   await prisma.lead.create({
     data: { name, email, expressedInterest }
   });
 
+  // Notify admins of new lead
+  try {
+    const admins = await prisma.user.findMany({
+      where: { role: 'admin' },
+      select: { id: true, email: true, firstName: true }
+    });
+    if (admins.length > 0) {
+      await prisma.notification.createMany({
+        data: admins.map(adm => ({
+          userId: adm.id,
+          type: 'UPDATE',
+          title: 'New Lead Inquiry Received',
+          message: `${name} (${email}) expressed interest in ${expressedInterest || 'Getlands opportunities'}.`,
+          linkUrl: '/admin/sales',
+          actionText: 'View Leads'
+        }))
+      });
+
+      try {
+        const { sendAdminOperationalAlertEmail } = await import('@/lib/email');
+        await Promise.all(
+          admins
+            .filter(a => a.email)
+            .map(adm =>
+              sendAdminOperationalAlertEmail(
+                adm.email,
+                adm.firstName,
+                `New Lead Inquiry: ${name}`,
+                `${name} (${email}) submitted an inquiry expressing interest in ${expressedInterest || 'Getlands opportunities'}.`,
+                '/admin/sales',
+                'Open Sales CRM'
+              ).catch(err => console.error('Admin lead email error:', err))
+            )
+        );
+      } catch (e) {
+        console.error('Failed to send admin lead email:', e);
+      }
+    }
+  } catch (err) {
+    console.error('Failed to notify admins of new lead:', err);
+  }
+
   revalidatePath('/admin/sales');
 }
 
 export async function deleteLeadAction(id: string) {
+  const session = await getSession();
+  if (!session || session.role !== 'admin') throw new Error("Unauthorized");
+
   await prisma.lead.delete({ where: { id } });
   revalidatePath('/admin/sales');
 }
 
 export async function updateLeadStatusAction(id: string, status: string) {
+  const session = await getSession();
+  if (!session || session.role !== 'admin') throw new Error("Unauthorized");
+
   await prisma.lead.update({
     where: { id },
     data: { status }
@@ -67,6 +120,9 @@ export async function updateLeadStatusAction(id: string, status: string) {
   revalidatePath('/admin/sales');
 }
 export async function approveDraftHoldingAction(formData: FormData) {
+  const session = await getSession();
+  if (!session || session.role !== 'admin') throw new Error("Unauthorized");
+
   const holdingId = formData.get('holdingId') as string;
   const holding = await prisma.holding.findUnique({ where: { id: holdingId } });
   

@@ -17,8 +17,8 @@ export async function markNotificationAsRead(notificationId: string) {
       return { success: false, error: "Notification not found" };
     }
 
-    // Verify ownership or admin privilege
-    if (session.role !== 'admin' && notif.userId !== session.userId && notif.userId !== null) {
+    // Verify ownership or admin privilege (global userId === null alerts belong to admins only)
+    if (session.role !== 'admin' && notif.userId !== session.userId) {
       return { success: false, error: "Unauthorized" };
     }
 

@@ -3,15 +3,35 @@
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { revalidatePath, unstable_noStore as noStore } from "next/cache";
+import { saveChatAttachment } from "@/lib/chatStorage";
 
-/**
- * Send a message within an existing conversation and notify the recipient.
- */
-export async function sendMessageAction(conversationId: string, text: string) {
+const MESSAGE_EMAIL_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes per thread per recipient
+
+async function shouldSendThrottledMessageEmail(userId: string, linkUrl: string): Promise<boolean> {
+  const recent = await prisma.notification.findFirst({
+    where: {
+      userId,
+      type: "MESSAGE",
+      linkUrl,
+      createdAt: { gte: new Date(Date.now() - MESSAGE_EMAIL_COOLDOWN_MS) }
+    },
+    select: { id: true }
+  });
+  return !recent;
+}
+
+async function dispatchMessageCore(
+  conversationId: string,
+  text: string,
+  attachment?: { url: string; name: string; type: string } | null
+) {
   const session = await getSession();
   if (!session?.userId) return { error: "Unauthorized" };
+
   const trimmed = (text || "").trim();
-  if (!trimmed) return { error: "Message cannot be empty" };
+  if (!trimmed && !attachment?.url) {
+    return { error: "Message or attachment is required" };
+  }
 
   try {
     const senderId = session.userId as string;
@@ -19,14 +39,13 @@ export async function sendMessageAction(conversationId: string, text: string) {
     const conversation = await prisma.conversation.findUnique({
       where: { id: conversationId },
       include: {
-        customer: { select: { id: true, firstName: true, lastName: true, role: true } },
-        agent: { select: { id: true, firstName: true, lastName: true, role: true } }
+        customer: { select: { id: true, firstName: true, lastName: true, email: true, role: true } },
+        agent: { select: { id: true, firstName: true, lastName: true, email: true, role: true } }
       }
     });
 
     if (!conversation) return { error: "Conversation not found" };
 
-    // Security check: only conversation customer, agent, or admin can send messages
     const sender = await prisma.user.findUnique({
       where: { id: senderId },
       select: { id: true, firstName: true, lastName: true, role: true }
@@ -47,88 +66,188 @@ export async function sendMessageAction(conversationId: string, text: string) {
         conversationId,
         senderId,
         text: trimmed,
+        attachmentUrl: attachment?.url || null,
+        attachmentName: attachment?.name || null,
+        attachmentType: attachment?.type || null,
         read: false
       }
     });
 
-    // Touch conversation updatedAt so active conversations surface first
+    // Touch updatedAt and automatically reopen a closed ticket if customer writes back
     await prisma.conversation.update({
       where: { id: conversationId },
-      data: { updatedAt: new Date() }
+      data: {
+        updatedAt: new Date(),
+        ...(isCustomer && conversation.status === "closed" ? { status: "open" } : {})
+      }
     });
 
-    // Generate notifications with intelligent routing
-    const preview = trimmed.length > 60 ? trimmed.substring(0, 60) + "..." : trimmed;
+    const previewBase = trimmed || (attachment?.name ? `Sent attachment: ${attachment.name}` : "New message");
+    const preview = previewBase.length > 80 ? previewBase.substring(0, 80) + "..." : previewBase;
+    const senderFullName = `${sender.firstName} ${sender.lastName}`.trim();
+    const customerFullName = `${conversation.customer.firstName} ${conversation.customer.lastName}`.trim();
+
+    // Determine recipient(s), deep links, and throttled email alerts
+    const emailTargets: Array<{
+      email: string;
+      firstName: string;
+      senderName: string;
+      roleLabel: string;
+      linkUrl: string;
+    }> = [];
 
     if (conversation.type === "agent_client") {
       if (isCustomer) {
-        // Customer sent message to Sales Agent
-        if (conversation.agentId) {
+        if (conversation.agentId && conversation.agent) {
+          const linkUrl = `/agent/messages?convId=${conversation.id}`;
+          const sendEmailNow = await shouldSendThrottledMessageEmail(conversation.agentId, linkUrl);
           await prisma.notification.create({
             data: {
               userId: conversation.agentId,
-              title: `New message from ${conversation.customer.firstName} ${conversation.customer.lastName}`,
+              title: `New message from ${customerFullName}`,
               message: preview,
               type: "MESSAGE",
-              linkUrl: `/agent/messages?convId=${conversation.id}`
+              linkUrl,
+              actionText: "Reply"
             }
           });
-        }
-      } else {
-        // Sales Agent (or Admin on their behalf) sent message to Customer
-        await prisma.notification.create({
-          data: {
-            userId: conversation.customerId,
-            title: `Message from ${sender.firstName} ${sender.lastName} (Property Advisor)`,
-            message: preview,
-            type: "MESSAGE",
-            linkUrl: `/dashboard/messages?convId=${conversation.id}`
-          }
-        });
-      }
-    } else {
-      // Support Conversation
-      if (isCustomer) {
-        // User/Agent wrote to Support Desk
-        if (conversation.agentId) {
-          await prisma.notification.create({
-            data: {
-              userId: conversation.agentId,
-              title: `Support query from ${conversation.customer.firstName} ${conversation.customer.lastName}`,
-              message: preview,
-              type: "MESSAGE",
-              linkUrl: `/admin/messages?convId=${conversation.id}`
-            }
-          });
-        } else {
-          // If no specific agent is assigned, notify all administrators directly
-          const admins = await prisma.user.findMany({
-            where: { role: 'admin' },
-            select: { id: true }
-          });
-          for (const adm of admins) {
-            await prisma.notification.create({
-              data: {
-                userId: adm.id,
-                title: `Support query from ${conversation.customer.firstName} ${conversation.customer.lastName}`,
-                message: preview,
-                type: "MESSAGE",
-                linkUrl: `/admin/messages?convId=${conversation.id}`
-              }
+          if (sendEmailNow && conversation.agent.email) {
+            emailTargets.push({
+              email: conversation.agent.email,
+              firstName: conversation.agent.firstName,
+              senderName: customerFullName,
+              roleLabel: "Referred Client",
+              linkUrl
             });
           }
         }
       } else {
-        // Admin or Support desk wrote back to customer
+        const customerLink =
+          conversation.customer.role === "sales"
+            ? `/agent/messages?convId=${conversation.id}`
+            : `/dashboard/messages?convId=${conversation.id}`;
+        const sendEmailNow = await shouldSendThrottledMessageEmail(conversation.customerId, customerLink);
         await prisma.notification.create({
           data: {
             userId: conversation.customerId,
-            title: `New message from Getlands Support`,
+            title: `Message from ${senderFullName} (Property Advisor)`,
             message: preview,
             type: "MESSAGE",
-            linkUrl: `/dashboard/messages?convId=${conversation.id}`
+            linkUrl: customerLink,
+            actionText: "Reply"
           }
         });
+        if (sendEmailNow && conversation.customer.email) {
+          emailTargets.push({
+            email: conversation.customer.email,
+            firstName: conversation.customer.firstName,
+            senderName: senderFullName,
+            roleLabel: "Property Advisor",
+            linkUrl: customerLink
+          });
+        }
+      }
+    } else {
+      // Support Conversation
+      if (isCustomer) {
+        const adminLink = `/admin/messages?convId=${conversation.id}`;
+        if (conversation.agentId && conversation.agent) {
+          const sendEmailNow = await shouldSendThrottledMessageEmail(conversation.agentId, adminLink);
+          await prisma.notification.create({
+            data: {
+              userId: conversation.agentId,
+              title: `Support query from ${customerFullName}`,
+              message: preview,
+              type: "MESSAGE",
+              linkUrl: adminLink,
+              actionText: "Open Desk"
+            }
+          });
+          if (sendEmailNow && conversation.agent.email) {
+            emailTargets.push({
+              email: conversation.agent.email,
+              firstName: conversation.agent.firstName,
+              senderName: customerFullName,
+              roleLabel: conversation.customer.role === "sales" ? "Sales Agent" : "Customer",
+              linkUrl: adminLink
+            });
+          }
+        } else {
+          const admins = await prisma.user.findMany({
+            where: { role: "admin" },
+            select: { id: true, firstName: true, email: true }
+          });
+          for (const adm of admins) {
+            const sendEmailNow = await shouldSendThrottledMessageEmail(adm.id, adminLink);
+            await prisma.notification.create({
+              data: {
+                userId: adm.id,
+                title: `Support query from ${customerFullName}`,
+                message: preview,
+                type: "MESSAGE",
+                linkUrl: adminLink,
+                actionText: "Reply"
+              }
+            });
+            if (sendEmailNow && adm.email) {
+              emailTargets.push({
+                email: adm.email,
+                firstName: adm.firstName,
+                senderName: customerFullName,
+                roleLabel: conversation.customer.role === "sales" ? "Sales Agent" : "Customer",
+                linkUrl: adminLink
+              });
+            }
+          }
+        }
+      } else {
+        // Admin or assigned rep replied back to customer or sales agent
+        const recipientLink =
+          conversation.customer.role === "sales"
+            ? `/agent/messages?convId=${conversation.id}`
+            : `/dashboard/messages?convId=${conversation.id}`;
+        const sendEmailNow = await shouldSendThrottledMessageEmail(conversation.customerId, recipientLink);
+        await prisma.notification.create({
+          data: {
+            userId: conversation.customerId,
+            title: "New message from Getlands Support",
+            message: preview,
+            type: "MESSAGE",
+            linkUrl: recipientLink,
+            actionText: "Reply"
+          }
+        });
+        if (sendEmailNow && conversation.customer.email) {
+          emailTargets.push({
+            email: conversation.customer.email,
+            firstName: conversation.customer.firstName,
+            senderName: "Getlands Support",
+            roleLabel: "Support Desk",
+            linkUrl: recipientLink
+          });
+        }
+      }
+    }
+
+    // Dispatch throttled email alerts cleanly without blocking message delivery
+    if (emailTargets.length > 0) {
+      try {
+        const { sendNewMessageEmail } = await import("@/lib/email");
+        await Promise.all(
+          emailTargets.map(target =>
+            sendNewMessageEmail(
+              target.email,
+              target.firstName,
+              target.senderName,
+              target.roleLabel,
+              trimmed,
+              target.linkUrl,
+              Boolean(attachment?.url)
+            ).catch(err => console.error("New message email error:", err))
+          )
+        );
+      } catch (emailErr) {
+        console.error("Failed to dispatch message alert email:", emailErr);
       }
     }
 
@@ -140,6 +259,125 @@ export async function sendMessageAction(conversationId: string, text: string) {
   } catch (error: any) {
     console.error("Send message error:", error);
     return { error: "Failed to send message" };
+  }
+}
+
+/**
+ * Send a plain text message within an existing conversation.
+ */
+export async function sendMessageAction(conversationId: string, text: string) {
+  return await dispatchMessageCore(conversationId, text, null);
+}
+
+/**
+ * Send a message with an optional image or PDF attachment (FormData).
+ */
+export async function sendMessageWithAttachmentAction(formData: FormData) {
+  const conversationId = (formData.get("conversationId") as string) || "";
+  const text = (formData.get("text") as string) || "";
+  const file = formData.get("attachment") as File | null;
+
+  if (!conversationId) return { error: "Missing conversation ID" };
+
+  let attachment: { url: string; name: string; type: string } | null = null;
+  if (file && file.size > 0) {
+    const uploaded = await saveChatAttachment(conversationId, file);
+    if (uploaded.error || !uploaded.url) {
+      return { error: uploaded.error || "Failed to upload attachment" };
+    }
+    attachment = {
+      url: uploaded.url,
+      name: uploaded.name || file.name,
+      type: uploaded.type || file.type
+    };
+  }
+
+  return await dispatchMessageCore(conversationId, text, attachment);
+}
+
+/**
+ * Admin: proactively start or open a Support conversation with any customer or sales agent.
+ */
+export async function adminStartConversationAction(targetUserId: string) {
+  const session = await getSession();
+  if (!session?.userId || session.role !== "admin") return { error: "Unauthorized" };
+  if (!targetUserId) return { error: "Target user is required" };
+
+  try {
+    const targetUser = await prisma.user.findUnique({
+      where: { id: targetUserId },
+      select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true, role: true }
+    });
+    if (!targetUser) return { error: "User not found" };
+
+    let conv = await prisma.conversation.findFirst({
+      where: {
+        customerId: targetUserId,
+        type: "support"
+      },
+      include: {
+        customer: {
+          select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true, role: true }
+        },
+        agent: { select: { id: true, firstName: true, lastName: true } },
+        messages: { orderBy: { createdAt: "asc" } }
+      }
+    });
+
+    if (!conv) {
+      conv = await prisma.conversation.create({
+        data: {
+          customerId: targetUserId,
+          type: "support",
+          status: "open"
+        },
+        include: {
+          customer: {
+            select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true, role: true }
+          },
+          agent: { select: { id: true, firstName: true, lastName: true } },
+          messages: { orderBy: { createdAt: "asc" } }
+        }
+      });
+    } else if (conv.status === "closed") {
+      conv = await prisma.conversation.update({
+        where: { id: conv.id },
+        data: { status: "open" },
+        include: {
+          customer: {
+            select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true, role: true }
+          },
+          agent: { select: { id: true, firstName: true, lastName: true } },
+          messages: { orderBy: { createdAt: "asc" } }
+        }
+      });
+    }
+
+    revalidatePath("/admin/messages");
+    return { success: true, conversation: conv };
+  } catch (error) {
+    console.error("adminStartConversationAction error:", error);
+    return { error: "Failed to start conversation" };
+  }
+}
+
+/**
+ * Admin: resolve (close) or reopen a support conversation ticket.
+ */
+export async function updateConversationStatusAction(conversationId: string, status: "open" | "closed") {
+  const session = await getSession();
+  if (!session?.userId || session.role !== "admin") return { error: "Unauthorized" };
+
+  try {
+    const conv = await prisma.conversation.update({
+      where: { id: conversationId },
+      data: { status }
+    });
+    revalidatePath("/admin/messages");
+    return { success: true, conversation: conv };
+  } catch (error) {
+    console.error("updateConversationStatusAction error:", error);
+    return { error: "Failed to update conversation status" };
   }
 }
 
@@ -188,15 +426,18 @@ export async function getOrCreateConversation(type: "support" | "agent_client" =
     }
 
     if (type === "agent_client") {
-      // If the caller is an agent reaching out to their client (or targetUserId is specified)
       if (targetUserId) {
-        // Verify client exists
         const client = await prisma.user.findUnique({
           where: { id: targetUserId },
           select: { id: true, firstName: true, lastName: true, referredById: true }
         });
 
         if (!client) return { error: "Client not found" };
+
+        // Enforce that sales agents can only message their own referred clients
+        if (currentUser.role !== "admin" && client.referredById !== currentUserId) {
+          return { error: "You can only start direct chats with clients in your network." };
+        }
 
         let conv = await prisma.conversation.findFirst({
           where: {
@@ -206,7 +447,8 @@ export async function getOrCreateConversation(type: "support" | "agent_client" =
           },
           include: {
             customer: { select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true, avatarUrl: true } },
-            agent: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } }
+            agent: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } },
+            messages: { orderBy: { createdAt: "asc" } }
           }
         });
 
@@ -220,7 +462,8 @@ export async function getOrCreateConversation(type: "support" | "agent_client" =
             },
             include: {
               customer: { select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true, avatarUrl: true } },
-              agent: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } }
+              agent: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } },
+              messages: { orderBy: { createdAt: "asc" } }
             }
           });
         }
@@ -228,7 +471,6 @@ export async function getOrCreateConversation(type: "support" | "agent_client" =
         return { success: true, conversation: conv };
       }
 
-      // If the caller is a customer reaching out to their assigned agent
       if (!currentUser.referredById) {
         return { error: "You do not have an assigned property advisor yet." };
       }
@@ -268,27 +510,18 @@ export async function getOrCreateConversation(type: "support" | "agent_client" =
   }
 }
 
-/**
- * Legacy start conversation action maintained for backward compatibility.
- */
 export async function startConversationAction() {
   return await getOrCreateConversation("support");
 }
 
-/**
- * Assign a specific agent or support rep to a conversation.
- */
 export async function assignAgentAction(conversationId: string, agentId: string) {
   const session = await getSession();
-  if (!session?.userId) return { error: "Unauthorized" };
-
-  const admin = await prisma.user.findUnique({ where: { id: session.userId as string } });
-  if (admin?.role === "customer") return { error: "Unauthorized" };
+  if (!session?.userId || session.role !== "admin") return { error: "Unauthorized" };
 
   try {
     const conv = await prisma.conversation.update({
       where: { id: conversationId },
-      data: { agentId }
+      data: { agentId: agentId || null }
     });
 
     revalidatePath("/admin/messages");
@@ -300,6 +533,7 @@ export async function assignAgentAction(conversationId: string, agentId: string)
 
 /**
  * Get total unread message count for the current user across all relevant conversations.
+ * Admins only see unread counts for Support conversations (never private agent-client chats).
  */
 export async function getUnreadMessageCount(): Promise<number> {
   noStore();
@@ -314,46 +548,34 @@ export async function getUnreadMessageCount(): Promise<number> {
     if (!user) return 0;
 
     if (user.role === "admin") {
-      // Admins: count unread messages in all support conversations or customer sent messages
-      const count = await prisma.message.count({
+      return await prisma.message.count({
         where: {
           read: false,
-          senderId: { not: user.id }
+          senderId: { not: user.id },
+          conversation: { type: "support" }
         }
       });
-      return count;
     }
 
     if (user.role === "sales") {
-      // Sales Agents:
-      // 1. Unread from clients where agentId = user.id
-      // 2. Unread from support desk where customerId = user.id (their support thread)
-      const count = await prisma.message.count({
+      return await prisma.message.count({
         where: {
           read: false,
           senderId: { not: user.id },
           conversation: {
-            OR: [
-              { agentId: user.id },
-              { customerId: user.id }
-            ]
+            OR: [{ agentId: user.id }, { customerId: user.id }]
           }
         }
       });
-      return count;
     }
 
-    // Regular Customers: count unread messages in conversations where customerId = user.id
-    const count = await prisma.message.count({
+    return await prisma.message.count({
       where: {
         read: false,
         senderId: { not: user.id },
-        conversation: {
-          customerId: user.id
-        }
+        conversation: { customerId: user.id }
       }
     });
-    return count;
   } catch (error) {
     console.error("getUnreadMessageCount error:", error);
     return 0;
@@ -361,17 +583,32 @@ export async function getUnreadMessageCount(): Promise<number> {
 }
 
 /**
- * Mark all messages in a conversation as read by the current user.
+ * Mark all messages in a conversation as read by the current user (with strict participant check).
  */
 export async function markMessagesAsRead(conversationId: string) {
   const session = await getSession();
   if (!session?.userId) return { success: false };
 
   try {
+    const userId = session.userId as string;
+    const conv = await prisma.conversation.findUnique({
+      where: { id: conversationId },
+      select: { customerId: true, agentId: true }
+    });
+
+    if (!conv) return { success: false };
+
+    const isAllowed =
+      session.role === "admin" ||
+      conv.customerId === userId ||
+      conv.agentId === userId;
+
+    if (!isAllowed) return { success: false };
+
     await prisma.message.updateMany({
       where: {
         conversationId,
-        senderId: { not: session.userId as string },
+        senderId: { not: userId },
         read: false
       },
       data: { read: true }
@@ -382,12 +619,6 @@ export async function markMessagesAsRead(conversationId: string) {
   }
 }
 
-/**
- * Retrieve all conversation threads for an agent:
- * - Direct client threads (all registered clients who they referred)
- * - Getlands Support / Brokerage Desk thread
- * Also returns all referred clients so they can start a chat anytime.
- */
 export async function getAgentMessagingData() {
   noStore();
   const session = await getSession();
@@ -396,7 +627,6 @@ export async function getAgentMessagingData() {
   try {
     const agentId = session.userId as string;
 
-    // 1. Fetch conversations where agent is agentId OR agent is customer (support desk)
     const conversations = await prisma.conversation.findMany({
       where: {
         OR: [
@@ -427,7 +657,6 @@ export async function getAgentMessagingData() {
       orderBy: { updatedAt: "desc" }
     });
 
-    // 2. Fetch all registered clients referred by this agent
     const referredClients = await prisma.user.findMany({
       where: { referredById: agentId },
       select: {

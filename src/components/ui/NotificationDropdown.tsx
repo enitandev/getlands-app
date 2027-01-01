@@ -47,8 +47,9 @@ export function NotificationDropdown({
   useEffect(() => {
     if (!userId) return;
 
-    // Real-time polling mechanism for notifications (every 10s)
+    // Visibility-aware polling for notifications (pauses on hidden tabs, refreshes immediately on focus)
     const fetchNotifs = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const { getLatestNotifications } = await import('@/app/actions/polling');
         const latest = await getLatestNotifications(userId, effectivePortal);
@@ -70,8 +71,19 @@ export function NotificationDropdown({
       }
     };
 
-    const interval = setInterval(fetchNotifs, 10000);
-    return () => clearInterval(interval);
+    const interval = setInterval(fetchNotifs, 12000);
+    const onVisibility = () => {
+      if (!document.hidden) fetchNotifs();
+    };
+    const onExternalSync = () => fetchNotifs();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('getlands:notifications-updated', onExternalSync);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('getlands:notifications-updated', onExternalSync);
+    };
   }, [userId, effectivePortal]);
 
   const unreadCount = localNotifications.filter((n: any) => n.unread).length;
@@ -90,11 +102,13 @@ export function NotificationDropdown({
     if (e) e.stopPropagation();
     setLocalNotifications((prev: any[]) => prev.map((n: any) => n.id === id ? { ...n, unread: false } : n));
     await markNotificationAsRead(id);
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('getlands:notifications-updated'));
   };
   
   const markAllAsRead = async () => {
     setLocalNotifications((prev: any[]) => prev.map((n: any) => ({ ...n, unread: false })));
     await markAllNotificationsAsRead();
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('getlands:notifications-updated'));
   };
 
   const handleCardClick = async (notif: any) => {
@@ -131,6 +145,12 @@ export function NotificationDropdown({
         return (
           <div className="w-[34px] h-[34px] rounded-full bg-[#008b45]/10 text-[#008b45] flex items-center justify-center shrink-0">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+          </div>
+        );
+      case 'MESSAGE':
+        return (
+          <div className="w-[34px] h-[34px] rounded-full bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
           </div>
         );
       case 'UPDATE':
