@@ -143,6 +143,7 @@ export async function GET(request: Request) {
     const pendingTxns = await prisma.transaction.findMany({
       where: {
         status: 'pending',
+        type: { in: ['deposit', 'investment'] },
         date: { gte: pendingSince, lte: pendingUntil },
         user: { role: 'customer' }
       },

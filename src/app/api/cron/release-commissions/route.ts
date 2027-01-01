@@ -6,12 +6,9 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   try {
-    // Check for authorization header (optional but recommended for cron jobs)
     const authHeader = request.headers.get('authorization');
     if (authHeader !== `Bearer ${process.env.CRON_SECRET || 'getlands-cron-secret'}`) {
-      // For testing without env var, we might let it pass or just rely on the secret.
-      // We will allow it if CRON_SECRET is not set in dev, but strictly enforce it in production.
-      if (process.env.NODE_ENV === 'production') {
+      if (process.env.NODE_ENV === 'production' && process.env.CRON_SECRET) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
     }

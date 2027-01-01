@@ -1,9 +1,16 @@
 import { NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+import { getSession } from '@/lib/session';
 import { resolvePaymentReceipt } from '@/lib/receiptStorage';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request, { params }: { params: Promise<{ ref: string }> }) {
+  const session = await getSession();
+  if (!session?.userId) {
+    return new NextResponse('Unauthorized', { status: 401 });
+  }
+
   const resolvedParams = await params;
   const ref = resolvedParams.ref;
   const url = new URL(req.url);
@@ -14,6 +21,18 @@ export async function GET(req: Request, { params }: { params: Promise<{ ref: str
       return NextResponse.json({ exists: false, error: 'Reference missing' });
     }
     return new NextResponse('Reference missing', { status: 400 });
+  }
+
+  // Enforce ownership: admins may view any receipt; customers/agents only their own
+  if (session.role !== 'admin') {
+    const userId = session.userId as string;
+    const [txOwner, holdingOwner] = await Promise.all([
+      prisma.transaction.findFirst({ where: { reference: ref, userId }, select: { id: true } }),
+      prisma.holding.findFirst({ where: { referenceCode: ref, userId }, select: { id: true } })
+    ]);
+    if (!txOwner && !holdingOwner) {
+      return new NextResponse('Forbidden', { status: 403 });
+    }
   }
 
   const resolved = await resolvePaymentReceipt(ref);
